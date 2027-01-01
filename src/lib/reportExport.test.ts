@@ -3,12 +3,14 @@ import assert from 'node:assert/strict';
 import {
   buildFinancialStatementCsv,
   buildFinancialStatementPdfDoc,
+  buildLeadsCsv,
+  buildLeadsPdfDoc,
   buildPropertyListingsCsv,
   buildPropertyListingsPdfDoc,
   computeFinancialStatementData,
   sanitizeCsvCell,
 } from './reportExport';
-import type { FinancialTransaction, Organization, Property, UsageMetric } from '../types/domain';
+import type { FinancialTransaction, Lead, Organization, Property, UsageMetric } from '../types/domain';
 
 const ORG: Organization = {
   id: 'org-1',
@@ -264,4 +266,50 @@ test('PDF generators build valid multi-section PDF buffers for listings and fina
   const statementBuf = Buffer.from(statementDoc.output('arraybuffer'));
   assert.ok(statementBuf.byteLength > 2000);
   assert.equal(statementBuf.subarray(0, 5).toString('ascii'), '%PDF-');
+});
+
+test('leads CSV and PDF exports include chatbot attribution and sanitize formula inputs', () => {
+  const sampleLeads: Lead[] = [
+    {
+      id: 'l1',
+      ownerId: 'org-1',
+      name: '=HYPERLINK("http://evil")',
+      email: 'maya@example.com',
+      phone: '555-0108',
+      contactType: 'Buyer',
+      stage: 'Viewing Scheduled',
+      source: 'Website Bot',
+      propertyId: 'p1',
+      propertyName: 'Oak Street House',
+      budget: 460000,
+      notes: 'Requested morning viewing',
+      preferredDate: '2027-01-20',
+      assignedTo: 'Alex Mercer',
+      widgetId: 'est_mercer_demo01',
+      botName: 'Mercer Homes Concierge',
+      createdAt: '2026-12-28T10:00:00.000Z',
+      updatedAt: '2026-12-28T10:00:00.000Z',
+    },
+  ];
+
+  const csv = buildLeadsCsv({
+    organization: ORG,
+    leads: sampleLeads,
+    filterSummary: 'Bot: Mercer Homes Concierge',
+    generatedAt: '2026-12-31T18:00:00.000Z',
+  });
+  assert.ok(csv.startsWith('\uFEFF'));
+  assert.match(csv, /Mercer Homes Concierge/);
+  assert.match(csv, /'=HYPERLINK/);
+  assert.match(csv, /Oak Street House/);
+
+  const pdfDoc = buildLeadsPdfDoc({
+    organization: ORG,
+    leads: sampleLeads,
+    filterSummary: 'Bot: Mercer Homes Concierge',
+    generatedAt: '2026-12-31T18:00:00.000Z',
+  });
+  const pdfBuf = Buffer.from(pdfDoc.output('arraybuffer'));
+  assert.ok(pdfBuf.byteLength > 1500);
+  assert.equal(pdfBuf.subarray(0, 5).toString('ascii'), '%PDF-');
 });

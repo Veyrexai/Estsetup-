@@ -9,6 +9,7 @@ import { calculateBillingSummary } from './pricing';
 import type {
   CurrencyCode,
   FinancialTransaction,
+  Lead,
   Organization,
   Property,
   UsageMetric,
@@ -956,6 +957,157 @@ export function downloadFinancialStatementPdf(params: {
   const suffix = params.period && params.period !== 'all' ? `-${params.period}` : '';
   const filename = `estsetup-financial-statement-${slugifyFilename(params.organization.businessName)}${suffix}-${dateStamp}.pdf`;
   const doc = buildFinancialStatementPdfDoc(params);
+  const blob = doc.output('blob');
+  triggerBlobDownload(blob, filename);
+  return filename;
+}
+
+export function buildLeadsCsv(params: {
+  organization: Organization;
+  leads: Lead[];
+  filterSummary?: string;
+  generatedAt?: string;
+}): string {
+  const generatedAt = params.generatedAt ?? new Date().toISOString();
+  const rows: Array<Array<unknown>> = [
+    ['ESTSETUP — Captured Leads & Inquiries Report'],
+    ['Organization', params.organization.businessName],
+    ['Currency', params.organization.currency],
+    ['Filter Scope', params.filterSummary || 'All leads'],
+    ['Generated At', generatedAt],
+    ['Total Leads', params.leads.length],
+    [],
+    [
+      'Name',
+      'Email',
+      'Phone',
+      'Contact Type',
+      'Stage',
+      'Source',
+      'Chatbot / Bot Name',
+      'Interested Property',
+      `Budget (${params.organization.currency})`,
+      'Preferred Date',
+      'Assigned To',
+      'Notes',
+      'Created At',
+    ],
+  ];
+
+  for (const lead of params.leads) {
+    rows.push([
+      lead.name,
+      lead.email,
+      lead.phone,
+      lead.contactType,
+      lead.stage,
+      lead.source,
+      lead.botName || (lead.source === 'Website Bot' ? 'Website Assistant' : '-'),
+      lead.propertyName || '-',
+      formatPlainNumber(lead.budget || 0),
+      lead.preferredDate || '-',
+      lead.assignedTo || 'Unassigned',
+      lead.notes,
+      lead.createdAt,
+    ]);
+  }
+
+  return buildCsvDocument(rows);
+}
+
+export function buildLeadsPdfDoc(params: {
+  organization: Organization;
+  leads: Lead[];
+  filterSummary?: string;
+  generatedAt?: string;
+}): jsPDF {
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
+  const currency = params.organization.currency;
+  const generatedLabel = formatDateCell(params.generatedAt ?? new Date().toISOString());
+
+  let y = drawPdfHeader(doc, {
+    title: 'Leads & Visitor Inquiries Report',
+    subtitle: `Scope: ${params.filterSummary || 'All captured leads'}`,
+    organization: params.organization,
+    generatedLabel,
+  });
+
+  const botLeadsCount = params.leads.filter((l) => l.source === 'Website Bot').length;
+  const wonCount = params.leads.filter((l) => l.stage === 'Won').length;
+  const scheduledCount = params.leads.filter((l) => l.stage === 'Viewing Scheduled').length;
+
+  y = drawKpiStrip(doc, y, [
+    { label: 'Total Leads', value: String(params.leads.length), hint: 'Matched export scope' },
+    { label: 'From Chatbots', value: String(botLeadsCount), hint: 'Website Bot captures' },
+    { label: 'Viewings Booked', value: String(scheduledCount), hint: 'Active tour pipeline' },
+    { label: 'Won / Closed', value: String(wonCount), hint: 'Converted inquiries' },
+  ]);
+
+  const bodyRows =
+    params.leads.length > 0
+      ? params.leads.map((l) => [
+          l.name,
+          `${l.email}\n${l.phone || '-'}`,
+          `${l.stage}\n(${l.contactType})`,
+          l.botName ? `${l.source} · ${l.botName}` : l.source,
+          l.propertyName || '-',
+          l.budget > 0 ? formatCurrency(l.budget, currency) : '-',
+          l.preferredDate || '-',
+          l.notes.slice(0, 120),
+        ])
+      : [['No leads match the selected filter.', '-', '-', '-', '-', '-', '-', '-']];
+
+  autoTable(doc, {
+    startY: y,
+    margin: { left: 36, right: 36, bottom: 48 },
+    head: [['Lead Name', 'Contact', 'Stage', 'Source / Bot', 'Property', 'Budget', 'Date', 'Notes']],
+    body: bodyRows,
+    theme: 'striped',
+    styles: {
+      font: 'helvetica',
+      fontSize: 8.2,
+      cellPadding: 5.5,
+      textColor: [30, 41, 59],
+      lineColor: [226, 232, 240],
+      lineWidth: 0.4,
+      overflow: 'linebreak',
+    },
+    headStyles: {
+      fillColor: [17, 19, 24],
+      textColor: [255, 255, 255],
+      fontStyle: 'bold',
+      fontSize: 8,
+    },
+    columnStyles: {
+      0: { fontStyle: 'bold' },
+      5: { halign: 'right' },
+    },
+  });
+
+  addPageFooters(doc, `ESTSETUP · ${params.organization.businessName} · Leads Report`);
+  return doc;
+}
+
+export function downloadLeadsCsv(params: {
+  organization: Organization;
+  leads: Lead[];
+  filterSummary?: string;
+}): string {
+  const dateStamp = new Date().toISOString().slice(0, 10);
+  const filename = `estsetup-leads-${slugifyFilename(params.organization.businessName)}-${dateStamp}.csv`;
+  const csv = buildLeadsCsv(params);
+  triggerBlobDownload(new Blob([csv], { type: 'text/csv;charset=utf-8;' }), filename);
+  return filename;
+}
+
+export function downloadLeadsPdf(params: {
+  organization: Organization;
+  leads: Lead[];
+  filterSummary?: string;
+}): string {
+  const dateStamp = new Date().toISOString().slice(0, 10);
+  const filename = `estsetup-leads-${slugifyFilename(params.organization.businessName)}-${dateStamp}.pdf`;
+  const doc = buildLeadsPdfDoc(params);
   const blob = doc.output('blob');
   triggerBlobDownload(blob, filename);
   return filename;

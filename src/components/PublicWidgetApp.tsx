@@ -1,6 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Calendar, CheckCircle2, Send, X } from 'lucide-react';
-import type { PublicWidgetSnapshot } from '../types/domain';
+import type { PublicWidgetSnapshot, WidgetTheme } from '../types/domain';
 import { formatCurrency } from '../lib/businessLogic';
 
 interface PublicWidgetAppProps {
@@ -14,6 +14,32 @@ interface WidgetMessage {
   content: string;
   suggestLeadCapture?: boolean;
   matchedIds?: string[];
+}
+
+function getSafeHostOrigin(raw: string | null): string | null {
+  if (!raw) return null;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.origin;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function getOrCreateSessionId(widgetId: string): string {
+  const key = `estsetup_widget_session_${widgetId}`;
+  try {
+    const existing = window.sessionStorage.getItem(key);
+    if (existing && /^[a-zA-Z0-9_-]{6,64}$/.test(existing)) return existing;
+    const next = `vs_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    window.sessionStorage.setItem(key, next);
+    return next;
+  } catch {
+    return `vs_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  }
 }
 
 export const PublicWidgetApp: React.FC<PublicWidgetAppProps> = ({ widgetId, embedded = false }) => {
@@ -30,11 +56,26 @@ export const PublicWidgetApp: React.FC<PublicWidgetAppProps> = ({ widgetId, embe
   const [leadPropertyId, setLeadPropertyId] = useState('');
   const [leadDate, setLeadDate] = useState('');
   const [leadMsg, setLeadMsg] = useState('');
+  const [honeypotWebsite, setHoneypotWebsite] = useState('');
   const [leadSubmitting, setLeadSubmitting] = useState(false);
   const [leadDone, setLeadDone] = useState(false);
   const [leadError, setLeadError] = useState('');
 
   const endRef = useRef<HTMLDivElement | null>(null);
+
+  const urlParams = useMemo(() => {
+    if (typeof window === 'undefined') {
+      return { themeOverride: null as WidgetTheme | null, hostOrigin: null as string | null };
+    }
+    const qs = new URLSearchParams(window.location.search);
+    const t = qs.get('theme');
+    return {
+      themeOverride: t === 'dark' ? ('dark' as const) : t === 'light' ? ('light' as const) : null,
+      hostOrigin: getSafeHostOrigin(qs.get('hostOrigin')),
+    };
+  }, []);
+
+  const sessionId = useMemo(() => getOrCreateSessionId(widgetId), [widgetId]);
 
   useEffect(() => {
     let active = true;
@@ -84,7 +125,12 @@ export const PublicWidgetApp: React.FC<PublicWidgetAppProps> = ({ widgetId, embe
       const res = await fetch(`/api/widget/${encodeURIComponent(widgetId)}/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: text, history }),
+        body: JSON.stringify({
+          message: text,
+          sessionId,
+          visitorDomain: urlParams.hostOrigin ?? undefined,
+          history,
+        }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -132,6 +178,8 @@ export const PublicWidgetApp: React.FC<PublicWidgetAppProps> = ({ widgetId, embe
           propertyName: prop?.name ?? '',
           preferredDate: leadDate,
           message: leadMsg,
+          website: honeypotWebsite,
+          sessionId,
         }),
       });
       const data = await res.json();
@@ -155,7 +203,8 @@ export const PublicWidgetApp: React.FC<PublicWidgetAppProps> = ({ widgetId, embe
 
   function handleRequestClose() {
     if (typeof window !== 'undefined' && window.parent !== window) {
-      window.parent.postMessage({ type: 'ESTSETUP_WIDGET_CLOSE' }, '*');
+      const targetOrigin = urlParams.hostOrigin ?? window.location.origin;
+      window.parent.postMessage({ type: 'ESTSETUP_WIDGET_CLOSE' }, targetOrigin);
     }
   }
 
@@ -178,16 +227,32 @@ export const PublicWidgetApp: React.FC<PublicWidgetAppProps> = ({ widgetId, embe
     );
   }
 
+  const effectiveTheme: WidgetTheme = urlParams.themeOverride ?? widget.theme ?? 'light';
+  const isDark = effectiveTheme === 'dark';
+
   return (
-    <div className={`bg-white flex flex-col ${embedded ? 'h-screen' : 'min-h-screen max-w-md mx-auto border-x border-[#E4E7EB] shadow-sm'}`}>
+    <div
+      className={`flex flex-col ${
+        isDark ? 'bg-[#111318] text-[#F9FAFB]' : 'bg-white text-[#111318]'
+      } ${embedded ? 'h-screen' : 'min-h-screen max-w-md mx-auto border-x border-[#E4E7EB] shadow-sm'}`}
+    >
       {/* Header */}
       <header
         className="px-4 py-3.5 text-white flex items-center justify-between gap-3 shrink-0"
         style={{ backgroundColor: widget.brandColor || '#111318' }}
       >
-        <div className="min-w-0">
-          <h1 className="font-display text-sm font-semibold truncate">{widget.botName}</h1>
-          <p className="text-[11px] text-white/80 truncate">{widget.businessName} · Public Assistant</p>
+        <div className="flex items-center gap-2.5 min-w-0">
+          {widget.avatarUrl && (
+            <img
+              src={widget.avatarUrl}
+              alt=""
+              className="w-8 h-8 rounded-lg object-cover border border-white/20 shrink-0"
+            />
+          )}
+          <div className="min-w-0">
+            <h1 className="font-display text-sm font-semibold truncate">{widget.botName}</h1>
+            <p className="text-[11px] text-white/80 truncate">{widget.businessName}</p>
+          </div>
         </div>
         {embedded && (
           <button
@@ -202,31 +267,42 @@ export const PublicWidgetApp: React.FC<PublicWidgetAppProps> = ({ widgetId, embe
       </header>
 
       {/* Messages */}
-      <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-[#F8F9FA]">
+      <div
+        className={`flex-1 overflow-y-auto p-4 space-y-3 ${
+          isDark ? 'bg-[#161920]' : 'bg-[#F8F9FA]'
+        }`}
+      >
         {messages.map((m) => (
           <div key={m.id} className={`flex flex-col ${m.role === 'visitor' ? 'items-end' : 'items-start'}`}>
             <div
               className={`max-w-[88%] rounded-xl px-3.5 py-2.5 text-xs leading-relaxed whitespace-pre-wrap ${
                 m.role === 'visitor'
                   ? 'text-white'
-                  : 'bg-white text-[#111318] border border-[#E4E7EB]'
+                  : isDark
+                    ? 'bg-[#1F242D] text-[#F3F4F6] border border-[#2E3440]'
+                    : 'bg-white text-[#111318] border border-[#E4E7EB]'
               }`}
               style={m.role === 'visitor' ? { backgroundColor: widget.brandColor || '#111318' } : undefined}
             >
               {m.content}
 
               {m.matchedIds && m.matchedIds.length > 0 && (
-                <div className="mt-2.5 space-y-2 border-t border-[#F1F3F5] pt-2">
+                <div className="mt-2.5 space-y-2 border-t border-black/10 pt-2">
                   {m.matchedIds.map((pid) => {
                     const listing = widget.publicListings.find((p) => p.id === pid);
                     if (!listing) return null;
                     return (
-                      <div key={listing.id} className="p-2 bg-[#F8F9FA] rounded-lg border border-[#ECEEF1] flex items-center justify-between gap-2">
+                      <div
+                        key={listing.id}
+                        className={`p-2 rounded-lg border flex items-center justify-between gap-2 ${
+                          isDark ? 'bg-[#111318] border-[#2E3440]' : 'bg-[#F8F9FA] border-[#ECEEF1]'
+                        }`}
+                      >
                         <div className="min-w-0">
-                          <div className="font-semibold text-[#111318] truncate">{listing.name}</div>
-                          <div className="text-[11px] text-[#6E7785] truncate">{listing.address}</div>
+                          <div className="font-semibold truncate">{listing.name}</div>
+                          <div className="text-[11px] opacity-75 truncate">{listing.address}</div>
                         </div>
-                        <span className="font-mono font-semibold text-[#111318] tabular-nums shrink-0">
+                        <span className="font-mono font-semibold tabular-nums shrink-0">
                           {formatCurrency(listing.price, widget.currency)}
                         </span>
                       </div>
@@ -239,7 +315,11 @@ export const PublicWidgetApp: React.FC<PublicWidgetAppProps> = ({ widgetId, embe
                 <button
                   type="button"
                   onClick={() => setShowInquiry(true)}
-                  className="mt-2.5 inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-medium border border-[#D1D5DB] text-[#111318] rounded-lg hover:bg-[#F8F9FA] cursor-pointer"
+                  className={`mt-2.5 inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-medium border rounded-lg cursor-pointer ${
+                    isDark
+                      ? 'border-[#3B4252] text-[#F3F4F6] hover:bg-[#2E3440]'
+                      : 'border-[#D1D5DB] text-[#111318] hover:bg-[#F8F9FA]'
+                  }`}
                 >
                   <Calendar className="w-3 h-3" aria-hidden="true" />
                   <span>Request viewing / inquiry</span>
@@ -250,32 +330,58 @@ export const PublicWidgetApp: React.FC<PublicWidgetAppProps> = ({ widgetId, embe
         ))}
 
         {busy && (
-          <div className="bg-white border border-[#E4E7EB] text-[#6E7785] text-xs rounded-xl px-3.5 py-2.5 w-fit">
+          <div
+            className={`text-xs rounded-xl px-3.5 py-2.5 w-fit border ${
+              isDark
+                ? 'bg-[#1F242D] border-[#2E3440] text-[#9CA3AF]'
+                : 'bg-white border-[#E4E7EB] text-[#6E7785]'
+            }`}
+          >
             Checking available listings...
           </div>
         )}
 
         {showInquiry && (
-          <form onSubmit={handleSubmitLead} className="bg-white border border-[#E4E7EB] rounded-xl p-4 space-y-2.5">
+          <form
+            onSubmit={handleSubmitLead}
+            className={`rounded-xl p-4 space-y-2.5 border ${
+              isDark ? 'bg-[#1F242D] border-[#2E3440] text-white' : 'bg-white border-[#E4E7EB] text-[#111318]'
+            }`}
+          >
             <div className="flex items-center justify-between">
-              <h2 className="text-xs font-semibold text-[#111318]">Request a viewing or callback</h2>
+              <h2 className="text-xs font-semibold">Request a viewing or callback</h2>
               <button
                 type="button"
                 onClick={() => setShowInquiry(false)}
                 aria-label="Close inquiry form"
-                className="text-[#6E7785] hover:text-[#111318] cursor-pointer"
+                className="opacity-70 hover:opacity-100 cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
             </div>
-            {leadError && <p className="text-[11px] text-[#B91C1C]">{leadError}</p>}
+            {leadError && <p className="text-[11px] text-[#EF4444]">{leadError}</p>}
+
+            {/* Invisible honeypot trap for automated spam bots */}
+            <input
+              type="text"
+              name="website"
+              tabIndex={-1}
+              autoComplete="off"
+              aria-hidden="true"
+              value={honeypotWebsite}
+              onChange={(e) => setHoneypotWebsite(e.target.value)}
+              className="sr-only"
+            />
+
             <input
               type="text"
               required
               placeholder="Your full name"
               value={leadName}
               onChange={(e) => setLeadName(e.target.value)}
-              className="w-full h-9 px-3 text-xs border border-[#D1D5DB] rounded-lg"
+              className={`w-full h-9 px-3 text-xs border rounded-lg ${
+                isDark ? 'bg-[#111318] border-[#3B4252] text-white' : 'bg-white border-[#D1D5DB] text-[#111318]'
+              }`}
             />
             <input
               type="email"
@@ -283,7 +389,9 @@ export const PublicWidgetApp: React.FC<PublicWidgetAppProps> = ({ widgetId, embe
               placeholder="Your email address"
               value={leadEmail}
               onChange={(e) => setLeadEmail(e.target.value)}
-              className="w-full h-9 px-3 text-xs border border-[#D1D5DB] rounded-lg"
+              className={`w-full h-9 px-3 text-xs border rounded-lg ${
+                isDark ? 'bg-[#111318] border-[#3B4252] text-white' : 'bg-white border-[#D1D5DB] text-[#111318]'
+              }`}
             />
             {widget.collectPhone && (
               <input
@@ -291,14 +399,18 @@ export const PublicWidgetApp: React.FC<PublicWidgetAppProps> = ({ widgetId, embe
                 placeholder="Phone (optional)"
                 value={leadPhone}
                 onChange={(e) => setLeadPhone(e.target.value)}
-                className="w-full h-9 px-3 text-xs border border-[#D1D5DB] rounded-lg"
+                className={`w-full h-9 px-3 text-xs border rounded-lg ${
+                  isDark ? 'bg-[#111318] border-[#3B4252] text-white' : 'bg-white border-[#D1D5DB] text-[#111318]'
+                }`}
               />
             )}
             <select
               aria-label="Select property of interest"
               value={leadPropertyId}
               onChange={(e) => setLeadPropertyId(e.target.value)}
-              className="w-full h-9 px-2 text-xs bg-white border border-[#D1D5DB] rounded-lg"
+              className={`w-full h-9 px-2 text-xs border rounded-lg ${
+                isDark ? 'bg-[#111318] border-[#3B4252] text-white' : 'bg-white border-[#D1D5DB] text-[#111318]'
+              }`}
             >
               <option value="">General inquiry</option>
               {widget.publicListings.map((p) => (
@@ -312,14 +424,18 @@ export const PublicWidgetApp: React.FC<PublicWidgetAppProps> = ({ widgetId, embe
               aria-label="Preferred viewing date"
               value={leadDate}
               onChange={(e) => setLeadDate(e.target.value)}
-              className="w-full h-9 px-3 text-xs border border-[#D1D5DB] rounded-lg"
+              className={`w-full h-9 px-3 text-xs border rounded-lg ${
+                isDark ? 'bg-[#111318] border-[#3B4252] text-white' : 'bg-white border-[#D1D5DB] text-[#111318]'
+              }`}
             />
             <textarea
               rows={2}
               placeholder="Questions or preferred time..."
               value={leadMsg}
               onChange={(e) => setLeadMsg(e.target.value)}
-              className="w-full p-2.5 text-xs border border-[#D1D5DB] rounded-lg"
+              className={`w-full p-2.5 text-xs border rounded-lg ${
+                isDark ? 'bg-[#111318] border-[#3B4252] text-white' : 'bg-white border-[#D1D5DB] text-[#111318]'
+              }`}
             />
             <button
               type="submit"
@@ -343,13 +459,21 @@ export const PublicWidgetApp: React.FC<PublicWidgetAppProps> = ({ widgetId, embe
       </div>
 
       {/* Quick Chips */}
-      <div className="px-3 py-2 border-t border-[#E4E7EB] bg-white flex items-center gap-1.5 overflow-x-auto shrink-0">
+      <div
+        className={`px-3 py-2 border-t flex items-center gap-1.5 overflow-x-auto shrink-0 ${
+          isDark ? 'bg-[#111318] border-[#2E3440]' : 'bg-white border-[#E4E7EB]'
+        }`}
+      >
         {['What properties are available?', 'Schedule a viewing', 'Financing options'].map((prompt) => (
           <button
             key={prompt}
             type="button"
             onClick={() => setInput(prompt)}
-            className="px-2.5 py-1 text-[11px] text-[#4E5663] border border-[#E4E7EB] rounded-md whitespace-nowrap hover:border-[#111318] cursor-pointer"
+            className={`px-2.5 py-1 text-[11px] border rounded-md whitespace-nowrap cursor-pointer ${
+              isDark
+                ? 'text-[#D1D5DB] border-[#2E3440] hover:border-[#9CA3AF]'
+                : 'text-[#4E5663] border-[#E4E7EB] hover:border-[#111318]'
+            }`}
           >
             {prompt}
           </button>
@@ -357,7 +481,12 @@ export const PublicWidgetApp: React.FC<PublicWidgetAppProps> = ({ widgetId, embe
       </div>
 
       {/* Input */}
-      <form onSubmit={handleSend} className="p-3 border-t border-[#E4E7EB] bg-white flex items-center gap-2 shrink-0">
+      <form
+        onSubmit={handleSend}
+        className={`p-3 border-t flex items-center gap-2 shrink-0 ${
+          isDark ? 'bg-[#111318] border-[#2E3440]' : 'bg-white border-[#E4E7EB]'
+        }`}
+      >
         <label htmlFor="widget-chat-input" className="sr-only">
           Ask about available properties
         </label>
@@ -368,7 +497,11 @@ export const PublicWidgetApp: React.FC<PublicWidgetAppProps> = ({ widgetId, embe
           onChange={(e) => setInput(e.target.value)}
           placeholder="Ask about listings or book a tour..."
           disabled={busy}
-          className="flex-1 h-10 px-3 text-xs bg-[#F8F9FA] border border-[#D1D5DB] rounded-lg focus:outline-none focus:bg-white focus:border-[#111318]"
+          className={`flex-1 h-10 px-3 text-xs border rounded-lg focus:outline-none ${
+            isDark
+              ? 'bg-[#1F242D] border-[#2E3440] text-white placeholder:text-[#9CA3AF]'
+              : 'bg-[#F8F9FA] border-[#D1D5DB] text-[#111318] focus:bg-white focus:border-[#111318]'
+          }`}
         />
         <button
           type="submit"
@@ -380,7 +513,11 @@ export const PublicWidgetApp: React.FC<PublicWidgetAppProps> = ({ widgetId, embe
           <Send className="w-4 h-4" aria-hidden="true" />
         </button>
       </form>
-      <div className="py-1.5 text-center text-[10px] text-[#86909C] bg-white border-t border-[#F1F3F5] shrink-0">
+      <div
+        className={`py-1.5 text-center text-[10px] border-t shrink-0 ${
+          isDark ? 'text-[#9CA3AF] bg-[#111318] border-[#2E3440]' : 'text-[#86909C] bg-white border-[#F1F3F5]'
+        }`}
+      >
         Powered by ESTSETUP
       </div>
     </div>

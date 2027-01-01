@@ -12,7 +12,8 @@ import {
   fetchPropertyImages,
   fetchTransactions,
   fetchUsageMetric,
-  fetchWebsiteBot,
+  fetchVisitorConversations,
+  fetchWebsiteBots,
   loadOrCreateOrganization,
   patchLead,
   patchMember,
@@ -21,12 +22,14 @@ import {
   removeLeadDoc,
   removeMemberDoc,
   removeProperty,
+  removeWebsiteBotDoc,
   saveChatMessage,
   saveMember,
   saveNewLead,
   saveNewProperty,
   saveNewTransaction,
   saveUsageMetric,
+  saveVisitorConversationDoc,
   saveWebsiteBotDoc,
   syncPropertyImages,
   updateChatMessageStatus,
@@ -53,6 +56,7 @@ import {
   createSeedProperties,
   createSeedTransactions,
   createSeedVisitorConversations,
+  createSeedWebsiteBots,
   SEED_IMAGES,
 } from '../data/seedData';
 import type {
@@ -83,13 +87,17 @@ const DEMO_STORAGE_KEY = 'estsetup_demo_workspace_v2';
 
 const DEFAULT_THREAD_ID = 'default';
 
+const DEMO_WIDGET_IDS = new Set(['est_mercer_demo01', 'est_mercer_leasing02']);
+
 interface DemoState {
   organization: Organization;
   members: OrganizationMember[];
   properties: Property[];
   leads: Lead[];
   transactions: FinancialTransaction[];
-  websiteBot: WebsiteBotConfig;
+  websiteBots: WebsiteBotConfig[];
+  websiteBot?: WebsiteBotConfig;
+  activeBotId: string;
   visitorConversations: VisitorConversation[];
   conversations: ChatConversation[];
   messages: ChatMessage[];
@@ -111,15 +119,16 @@ function createDefaultConversation(ownerId: string): ChatConversation {
 function createFreshDemoState(): DemoState {
   const ownerId = 'demo-tenant';
   const org = createDefaultOrganization(ownerId);
-  const bot = createDefaultWebsiteBot(ownerId);
+  const bots = createSeedWebsiteBots(ownerId);
   return {
     organization: org,
     members: createSeedMembers(ownerId, org.ownerName, org.contactEmail),
     properties: createSeedProperties(ownerId),
     leads: createSeedLeads(ownerId),
     transactions: createSeedTransactions(ownerId),
-    websiteBot: bot,
-    visitorConversations: createSeedVisitorConversations(ownerId, bot.widgetId),
+    websiteBots: bots,
+    activeBotId: bots[0].id,
+    visitorConversations: createSeedVisitorConversations(ownerId, bots[0].widgetId),
     conversations: [createDefaultConversation(ownerId)],
     messages: createSeedMessages(ownerId).map((m) => ({
       ...m,
@@ -132,8 +141,10 @@ function createFreshDemoState(): DemoState {
 
 function loadDemoState(): DemoState {
   try {
-    // Support seamless upgrade from v1 demo storage if present
-    const raw = window.localStorage.getItem(DEMO_STORAGE_KEY) || window.localStorage.getItem('estsetup_demo_workspace_v1');
+    // Support seamless upgrade from v1/v2 demo storage if present
+    const raw =
+      window.localStorage.getItem(DEMO_STORAGE_KEY) ||
+      window.localStorage.getItem('estsetup_demo_workspace_v1');
     if (!raw) return createFreshDemoState();
     const parsed = JSON.parse(raw) as Partial<DemoState>;
     if (!parsed.organization || !Array.isArray(parsed.properties)) {
@@ -146,13 +157,25 @@ function loadDemoState(): DemoState {
         ? parsed.conversations
         : [createDefaultConversation(ownerId)];
     const fallbackThreadId = conversations[0].id;
+    const resolvedBots =
+      Array.isArray(parsed.websiteBots) && parsed.websiteBots.length > 0
+        ? parsed.websiteBots
+        : parsed.websiteBot
+          ? [parsed.websiteBot, ...fresh.websiteBots.filter((b) => b.widgetId !== parsed.websiteBot!.widgetId)]
+          : fresh.websiteBots;
+    const resolvedActiveBotId =
+      parsed.activeBotId && resolvedBots.some((b) => b.id === parsed.activeBotId)
+        ? parsed.activeBotId
+        : resolvedBots[0].id;
+
     return {
       organization: parsed.organization,
       members: Array.isArray(parsed.members) && parsed.members.length > 0 ? parsed.members : fresh.members,
       properties: parsed.properties,
       leads: Array.isArray(parsed.leads) ? parsed.leads : fresh.leads,
       transactions: Array.isArray(parsed.transactions) ? parsed.transactions : fresh.transactions,
-      websiteBot: parsed.websiteBot ?? fresh.websiteBot,
+      websiteBots: resolvedBots,
+      activeBotId: resolvedActiveBotId,
       visitorConversations: Array.isArray(parsed.visitorConversations)
         ? parsed.visitorConversations
         : fresh.visitorConversations,
@@ -183,6 +206,14 @@ export interface SendChatOutcome {
   error?: string;
 }
 
+export interface VerifyDomainResult {
+  verified: boolean;
+  domain: string;
+  checks: Array<{ id: string; label: string; ok: boolean; detail: string }>;
+  verifiedAt?: string;
+  error?: string;
+}
+
 export function useWorkspace() {
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
@@ -201,7 +232,10 @@ export function useWorkspace() {
   const [properties, setProperties] = useState<Property[]>(() => initialDemoRef.current!.properties);
   const [leads, setLeads] = useState<Lead[]>(() => initialDemoRef.current!.leads);
   const [transactions, setTransactions] = useState<FinancialTransaction[]>(() => initialDemoRef.current!.transactions);
-  const [websiteBot, setWebsiteBot] = useState<WebsiteBotConfig>(() => initialDemoRef.current!.websiteBot);
+  const [websiteBots, setWebsiteBots] = useState<WebsiteBotConfig[]>(
+    () => initialDemoRef.current!.websiteBots
+  );
+  const [activeBotId, setActiveBotId] = useState<string>(() => initialDemoRef.current!.activeBotId);
   const [visitorConversations, setVisitorConversations] = useState<VisitorConversation[]>(
     () => initialDemoRef.current!.visitorConversations
   );
@@ -214,6 +248,9 @@ export function useWorkspace() {
   const [messages, setMessages] = useState<ChatMessage[]>(() => initialDemoRef.current!.messages);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>(() => initialDemoRef.current!.auditLogs);
   const [usage, setUsage] = useState<UsageMetric>(() => initialDemoRef.current!.usage);
+
+  const websiteBot =
+    websiteBots.find((b) => b.id === activeBotId) ?? websiteBots[0] ?? createDefaultWebsiteBot(organization.ownerId);
 
   const [aiStatus, setAiStatus] = useState<AIStatusResponse | null>(null);
   const [chatBusy, setChatBusy] = useState(false);
@@ -268,7 +305,8 @@ export function useWorkspace() {
         setProperties(demo.properties);
         setLeads(demo.leads);
         setTransactions(demo.transactions);
-        setWebsiteBot(demo.websiteBot);
+        setWebsiteBots(demo.websiteBots);
+        setActiveBotId(demo.activeBotId);
         setVisitorConversations(demo.visitorConversations);
         setConversations(demo.conversations);
         setActiveConversationId(demo.conversations[0]?.id || DEFAULT_THREAD_ID);
@@ -283,18 +321,20 @@ export function useWorkspace() {
       setLoading(true);
       setError(null);
       try {
-        const [org, mems, props, leadDocs, txDocs, botDoc, threadDocs, msgs, logs, usageDoc] = await Promise.all([
-          loadOrCreateOrganization(user.uid, user.displayName ?? 'Owner', user.email ?? ''),
-          fetchMembers(user.uid).catch(() => []),
-          fetchProperties(user.uid),
-          fetchLeads(user.uid).catch(() => []),
-          fetchTransactions(user.uid).catch(() => []),
-          fetchWebsiteBot(user.uid).catch(() => null),
-          fetchChatThreads(user.uid).catch(() => []),
-          fetchChatMessages(user.uid),
-          fetchAuditLogs(user.uid),
-          fetchUsageMetric(user.uid),
-        ]);
+        const [org, mems, props, leadDocs, txDocs, botDocs, visitorDocs, threadDocs, msgs, logs, usageDoc] =
+          await Promise.all([
+            loadOrCreateOrganization(user.uid, user.displayName ?? 'Owner', user.email ?? ''),
+            fetchMembers(user.uid).catch(() => []),
+            fetchProperties(user.uid),
+            fetchLeads(user.uid).catch(() => []),
+            fetchTransactions(user.uid).catch(() => []),
+            fetchWebsiteBots(user.uid).catch(() => []),
+            fetchVisitorConversations(user.uid).catch(() => []),
+            fetchChatThreads(user.uid).catch(() => []),
+            fetchChatMessages(user.uid),
+            fetchAuditLogs(user.uid),
+            fetchUsageMetric(user.uid),
+          ]);
 
         setWorkspaceMode('cloud');
         setOrganization(org);
@@ -318,8 +358,10 @@ export function useWorkspace() {
         setProperties(props);
         setLeads(leadDocs);
         setTransactions(txDocs);
-        setWebsiteBot(botDoc ?? createDefaultWebsiteBot(user.uid));
-        setVisitorConversations([]);
+        const resolvedBots = botDocs.length > 0 ? botDocs : [createDefaultWebsiteBot(user.uid)];
+        setWebsiteBots(resolvedBots);
+        setActiveBotId(resolvedBots[0].id);
+        setVisitorConversations(visitorDocs);
         const resolvedThreads =
           threadDocs.length > 0 ? threadDocs : [createDefaultConversation(user.uid)];
         setConversations(resolvedThreads);
@@ -350,7 +392,8 @@ export function useWorkspace() {
         properties,
         leads,
         transactions,
-        websiteBot,
+        websiteBots,
+        activeBotId,
         visitorConversations,
         conversations,
         messages,
@@ -366,7 +409,8 @@ export function useWorkspace() {
     properties,
     leads,
     transactions,
-    websiteBot,
+    websiteBots,
+    activeBotId,
     visitorConversations,
     conversations,
     messages,
@@ -374,48 +418,71 @@ export function useWorkspace() {
     usage,
   ]);
 
-  // Keep server's public widget projection synced (strictly public-safe fields only!)
+  // Keep server's public widget projections synced across all bots (strictly public-safe fields only!)
   useEffect(() => {
     if (!authReady || loading) return;
-    const publicListings: PublicPropertyListing[] = properties
-      .filter((p) => (websiteBot.includeSoldListings ? true : p.status !== 'Sold'))
-      .map((p) => ({
-        id: p.id,
-        code: p.code,
-        name: p.name,
-        address: p.address,
-        propertyType: p.propertyType,
-        price: p.price,
-        status: p.status,
-        description: p.description.slice(0, 600),
-        imageUrl: p.imageUrl.length <= 350_000 ? p.imageUrl : '',
-      }));
-
     const timer = window.setTimeout(() => {
-      optionalAuthFetch('/api/widget/register', {
-        method: 'POST',
-        body: JSON.stringify({
-          widgetId: websiteBot.widgetId,
-          botName: websiteBot.botName,
-          welcomeMessage: websiteBot.welcomeMessage,
-          brandColor: websiteBot.brandColor,
-          businessSummary: websiteBot.businessSummary,
-          businessName: organization.businessName,
-          currency: organization.currency,
-          faqs: websiteBot.faqs,
-          allowedDomains: websiteBot.allowedDomains,
-          enabled: websiteBot.enabled,
-          collectPhone: websiteBot.collectPhone,
-          bookingEnabled: websiteBot.bookingEnabled,
-          publicListings,
-        }),
-      }).catch(() => {
-        // Non-fatal during offline states
-      });
+      const isCloudAuthed = workspaceMode === 'cloud' && Boolean(firebaseUser);
+      for (const bot of websiteBots) {
+        if (!isCloudAuthed && !DEMO_WIDGET_IDS.has(bot.widgetId)) {
+          continue;
+        }
+        const publicListings: PublicPropertyListing[] = properties
+          .filter((p) => (bot.includeSoldListings ? true : p.status !== 'Sold'))
+          .map((p) => ({
+            id: p.id,
+            code: p.code,
+            name: p.name,
+            address: p.address,
+            propertyType: p.propertyType,
+            price: p.price,
+            status: p.status,
+            description: p.description.slice(0, 600),
+            imageUrl: p.imageUrl.length <= 350_000 ? p.imageUrl : '',
+          }));
+
+        optionalAuthFetch('/api/widget/register', {
+          method: 'POST',
+          body: JSON.stringify({
+            widgetId: bot.widgetId,
+            botName: bot.botName,
+            description: bot.description ?? '',
+            welcomeMessage: bot.welcomeMessage,
+            brandColor: bot.brandColor,
+            avatarUrl: bot.avatarUrl ?? '',
+            theme: bot.theme ?? 'light',
+            position: bot.position ?? 'bottom-right',
+            personality: bot.personality ?? 'professional',
+            aiModel: bot.aiModel ?? organization.aiSettings?.groqModel ?? 'openai/gpt-oss-20b',
+            temperature: bot.temperature ?? organization.aiSettings?.defaultTemperature ?? 0.2,
+            businessSummary: bot.businessSummary,
+            businessName: organization.businessName,
+            currency: organization.currency,
+            faqs: bot.faqs,
+            allowedDomains: bot.allowedDomains,
+            enabled: bot.enabled,
+            collectPhone: bot.collectPhone,
+            bookingEnabled: bot.bookingEnabled,
+            monthlyMessageLimit: organization.aiSettings?.monthlyMessageLimit ?? organization.includedMessages,
+            publicListings,
+          }),
+        }).catch(() => {
+          // Non-fatal during offline states
+        });
+      }
     }, 600);
 
     return () => window.clearTimeout(timer);
-  }, [authReady, loading, websiteBot, properties, organization.businessName, organization.currency]);
+  }, [
+    authReady,
+    loading,
+    websiteBots,
+    properties,
+    organization.businessName,
+    organization.currency,
+    organization.aiSettings,
+    organization.includedMessages,
+  ]);
 
   const signIn = useCallback(async () => {
     try {
@@ -446,7 +513,8 @@ export function useWorkspace() {
     setProperties(fresh.properties);
     setLeads(fresh.leads);
     setTransactions(fresh.transactions);
-    setWebsiteBot(fresh.websiteBot);
+    setWebsiteBots(fresh.websiteBots);
+    setActiveBotId(fresh.activeBotId);
     setVisitorConversations(fresh.visitorConversations);
     setConversations(fresh.conversations);
     setActiveConversationId(fresh.conversations[0].id);
@@ -850,14 +918,86 @@ export function useWorkspace() {
     [workspaceMode, firebaseUser, showToast]
   );
 
-  // ---- WEBSITE AI BOT ----
+  // ---- WEBSITE AI BOTS (multi-bot CRUD + live verification + sync) ----
+  const selectWebsiteBot = useCallback((botId: string) => {
+    setActiveBotId(botId);
+  }, []);
+
+  const createWebsiteBot = useCallback(
+    async (input: {
+      botName: string;
+      description?: string;
+      welcomeMessage?: string;
+      brandColor?: string;
+      allowedDomains?: string[];
+      personality?: WebsiteBotConfig['personality'];
+    }): Promise<WebsiteBotConfig> => {
+      const now = new Date().toISOString();
+      const base = createDefaultWebsiteBot(organization.ownerId, websiteBots.length);
+      const slug = input.botName
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '_')
+        .replace(/^_+|_+$/g, '')
+        .slice(0, 14) || 'bot';
+      const rand = Math.random().toString(36).slice(2, 6);
+      const widgetId = `est_${slug}_${rand}`;
+      const newBot: WebsiteBotConfig = {
+        ...base,
+        id: `bot_${Date.now()}_${rand}`,
+        ownerId: organization.ownerId,
+        widgetId,
+        botName: input.botName.trim().slice(0, 80),
+        description: (input.description ?? base.description ?? '').trim().slice(0, 300),
+        welcomeMessage:
+          input.welcomeMessage?.trim() ||
+          `Hi! I'm ${input.botName.trim()}. Ask me about available listings or schedule a viewing.`,
+        brandColor: input.brandColor || '#111318',
+        personality: input.personality ?? 'professional',
+        allowedDomains:
+          input.allowedDomains && input.allowedDomains.length > 0
+            ? input.allowedDomains
+            : ['localhost'],
+        domainVerificationStatus: 'pending',
+        verifiedDomain: '',
+        verifiedAt: '',
+        totalConversations: 0,
+        totalMessages: 0,
+        totalLeadsCaptured: 0,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      if (workspaceMode === 'cloud' && firebaseUser) {
+        await saveWebsiteBotDoc(firebaseUser.uid, newBot);
+      }
+
+      setWebsiteBots((prev) => [...prev, newBot]);
+      setActiveBotId(newBot.id);
+      await recordAudit({
+        actor: 'user',
+        action: 'website_bot_created',
+        entityType: 'website_bot',
+        entityId: newBot.widgetId,
+        entityName: newBot.botName,
+        summary: `Created client chatbot "${newBot.botName}" (${newBot.widgetId}).`,
+        amount: 0,
+      });
+      showToast(`Created chatbot "${newBot.botName}".`);
+      return newBot;
+    },
+    [organization.ownerId, websiteBots.length, workspaceMode, firebaseUser, recordAudit, showToast]
+  );
+
   const saveWebsiteBot = useCallback(
     async (nextBot: WebsiteBotConfig) => {
       const updated = { ...nextBot, updatedAt: new Date().toISOString() };
       if (workspaceMode === 'cloud' && firebaseUser) {
         await saveWebsiteBotDoc(firebaseUser.uid, updated);
       }
-      setWebsiteBot(updated);
+      setWebsiteBots((prev) => {
+        const exists = prev.some((b) => b.id === updated.id);
+        return exists ? prev.map((b) => (b.id === updated.id ? updated : b)) : [...prev, updated];
+      });
       await recordAudit({
         actor: 'user',
         action: 'website_bot_updated',
@@ -867,69 +1007,212 @@ export function useWorkspace() {
         summary: `Updated Website AI Bot "${updated.botName}" (${updated.allowedDomains.length} allowed domains).`,
         amount: 0,
       });
-      showToast('Website AI Bot saved and synced.');
+      showToast('Chatbot settings saved and synced.');
     },
     [workspaceMode, firebaseUser, recordAudit, showToast]
   );
 
-  const syncWidgetLeads = useCallback(async () => {
-    try {
-      const res = await optionalAuthFetch(`/api/widget/${encodeURIComponent(websiteBot.widgetId)}/leads`);
-      if (!res.ok) return 0;
-      const data = (await res.json()) as {
-        leads?: Array<{
-          id: string;
-          name: string;
-          email: string;
-          phone: string;
-          propertyId: string;
-          propertyName: string;
-          preferredDate: string;
-          message: string;
-          origin: string;
-          createdAt: string;
-        }>;
+  const toggleBotEnabled = useCallback(
+    async (botId: string) => {
+      const target = websiteBots.find((b) => b.id === botId);
+      if (!target) return;
+      const updated: WebsiteBotConfig = {
+        ...target,
+        enabled: !target.enabled,
+        updatedAt: new Date().toISOString(),
       };
-      const incoming = data.leads ?? [];
-      let addedCount = 0;
-      for (const item of incoming) {
-        const alreadyExists = leads.some(
-          (l) => l.email.toLowerCase() === item.email.toLowerCase() && l.notes.includes(item.id)
-        );
-        if (!alreadyExists) {
-          await addLead(
-            {
-              name: item.name,
-              email: item.email,
-              phone: item.phone,
-              contactType: 'Buyer',
-              stage: 'New',
-              source: 'Website Bot',
-              propertyId: item.propertyId,
-              propertyName: item.propertyName,
-              budget: 0,
-              notes: `${item.message || 'Website inquiry'} [ref:${item.id} · ${item.origin}]`,
-              preferredDate: item.preferredDate,
-              assignedTo: 'Unassigned',
-            },
-            'website_bot'
-          );
-          addedCount += 1;
+      if (workspaceMode === 'cloud' && firebaseUser) {
+        await saveWebsiteBotDoc(firebaseUser.uid, updated);
+      }
+      setWebsiteBots((prev) => prev.map((b) => (b.id === botId ? updated : b)));
+      showToast(`${updated.botName} ${updated.enabled ? 'enabled' : 'paused'}.`);
+    },
+    [websiteBots, workspaceMode, firebaseUser, showToast]
+  );
+
+  const deleteWebsiteBot = useCallback(
+    async (botId: string) => {
+      const target = websiteBots.find((b) => b.id === botId);
+      if (!target) return;
+      if (websiteBots.length <= 1) {
+        showToast('Keep at least one chatbot in your workspace.', 'error');
+        return;
+      }
+      if (workspaceMode === 'cloud' && firebaseUser) {
+        await removeWebsiteBotDoc(firebaseUser.uid, botId);
+        await optionalAuthFetch(`/api/widget/${encodeURIComponent(target.widgetId)}`, {
+          method: 'DELETE',
+        }).catch(() => {});
+      }
+
+      const remaining = websiteBots.filter((b) => b.id !== botId);
+      setWebsiteBots(remaining);
+      if (activeBotId === botId && remaining[0]) {
+        setActiveBotId(remaining[0].id);
+      }
+      await recordAudit({
+        actor: 'user',
+        action: 'website_bot_deleted',
+        entityType: 'website_bot',
+        entityId: target.widgetId,
+        entityName: target.botName,
+        summary: `Deleted chatbot "${target.botName}".`,
+        amount: 0,
+      });
+      showToast(`Deleted "${target.botName}".`);
+    },
+    [websiteBots, activeBotId, workspaceMode, firebaseUser, recordAudit, showToast]
+  );
+
+  const verifyBotDomain = useCallback(
+    async (widgetId: string, domain: string): Promise<VerifyDomainResult> => {
+      const res = await optionalAuthFetch(`/api/widget/${encodeURIComponent(widgetId)}/verify`, {
+        method: 'POST',
+        body: JSON.stringify({ domain }),
+      });
+      const data = (await res.json()) as VerifyDomainResult & { error?: string };
+      if (!res.ok) {
+        return {
+          verified: false,
+          domain,
+          checks: [],
+          error: data.error || 'Verification request failed.',
+        };
+      }
+
+      const target = websiteBots.find((b) => b.widgetId === widgetId);
+      if (target) {
+        const updated: WebsiteBotConfig = {
+          ...target,
+          domainVerificationStatus: data.verified ? 'verified' : 'failed',
+          verifiedDomain: data.verified ? data.domain : target.verifiedDomain,
+          verifiedAt: data.verifiedAt ?? target.verifiedAt,
+          updatedAt: new Date().toISOString(),
+        };
+        setWebsiteBots((prev) => prev.map((b) => (b.id === target.id ? updated : b)));
+        if (workspaceMode === 'cloud' && firebaseUser) {
+          await saveWebsiteBotDoc(firebaseUser.uid, updated).catch(() => {});
         }
       }
-      if (addedCount > 0) {
-        setWebsiteBot((prev) => ({
-          ...prev,
-          totalLeadsCaptured: prev.totalLeadsCaptured + addedCount,
-          lastActiveAt: new Date().toISOString(),
-        }));
-        showToast(`Synced ${addedCount} new ${addedCount === 1 ? 'lead' : 'leads'} from Website AI Bot.`);
+      return data;
+    },
+    [websiteBots, workspaceMode, firebaseUser]
+  );
+
+  const syncWidgetLeads = useCallback(async () => {
+    try {
+      let addedLeadsCount = 0;
+      const incomingConversations: VisitorConversation[] = [];
+      const metricDeltas = new Map<string, { convCount: number; msgCount: number }>();
+
+      const isCloudAuthed = workspaceMode === 'cloud' && Boolean(firebaseUser);
+      for (const bot of websiteBots) {
+        if (!isCloudAuthed && !DEMO_WIDGET_IDS.has(bot.widgetId)) {
+          continue;
+        }
+        const [leadsRes, convsRes] = await Promise.all([
+          optionalAuthFetch(`/api/widget/${encodeURIComponent(bot.widgetId)}/leads`).catch(() => null),
+          optionalAuthFetch(`/api/widget/${encodeURIComponent(bot.widgetId)}/conversations`).catch(() => null),
+        ]);
+
+        if (leadsRes && leadsRes.ok) {
+          const data = (await leadsRes.json()) as {
+            leads?: Array<{
+              id: string;
+              name: string;
+              email: string;
+              phone: string;
+              propertyId: string;
+              propertyName: string;
+              preferredDate: string;
+              message: string;
+              origin: string;
+              createdAt: string;
+            }>;
+          };
+          for (const item of data.leads ?? []) {
+            const alreadyExists = leads.some(
+              (l) => l.email.toLowerCase() === item.email.toLowerCase() && l.notes.includes(item.id)
+            );
+            if (!alreadyExists) {
+              await addLead(
+                {
+                  name: item.name,
+                  email: item.email,
+                  phone: item.phone,
+                  contactType: 'Buyer',
+                  stage: 'New',
+                  source: 'Website Bot',
+                  propertyId: item.propertyId,
+                  propertyName: item.propertyName,
+                  budget: 0,
+                  notes: `${item.message || 'Website inquiry'} [ref:${item.id} · ${item.origin}]`,
+                  preferredDate: item.preferredDate,
+                  assignedTo: 'Unassigned',
+                  widgetId: bot.widgetId,
+                  botName: bot.botName,
+                },
+                'website_bot'
+              );
+              addedLeadsCount += 1;
+            }
+          }
+        }
+
+        if (convsRes && convsRes.ok) {
+          const cData = (await convsRes.json()) as { conversations?: VisitorConversation[] };
+          const convList = cData.conversations ?? [];
+          let totalMsgs = 0;
+          for (const conv of convList) {
+            totalMsgs += conv.messages?.length ?? 0;
+            incomingConversations.push({
+              ...conv,
+              ownerId: organization.ownerId,
+              botName: conv.botName || bot.botName,
+            });
+            if (workspaceMode === 'cloud' && firebaseUser) {
+              await saveVisitorConversationDoc(firebaseUser.uid, {
+                ...conv,
+                ownerId: firebaseUser.uid,
+              }).catch(() => {});
+            }
+          }
+          metricDeltas.set(bot.widgetId, { convCount: convList.length, msgCount: totalMsgs });
+        }
       }
-      return addedCount;
+
+      if (incomingConversations.length > 0) {
+        setVisitorConversations((prev) => {
+          const byId = new Map<string, VisitorConversation>();
+          for (const c of prev) byId.set(c.id, c);
+          for (const c of incomingConversations) byId.set(c.id, c);
+          return Array.from(byId.values()).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+        });
+      }
+
+      if (addedLeadsCount > 0 || metricDeltas.size > 0) {
+        setWebsiteBots((prev) =>
+          prev.map((bot) => {
+            const delta = metricDeltas.get(bot.widgetId);
+            return {
+              ...bot,
+              totalConversations: delta ? Math.max(bot.totalConversations, delta.convCount) : bot.totalConversations,
+              totalMessages: delta ? Math.max(bot.totalMessages, delta.msgCount) : bot.totalMessages,
+              totalLeadsCaptured: bot.totalLeadsCaptured + (addedLeadsCount > 0 && bot.id === activeBotId ? addedLeadsCount : 0),
+              lastActiveAt: new Date().toISOString(),
+            };
+          })
+        );
+      }
+
+      if (addedLeadsCount > 0) {
+        showToast(`Synced ${addedLeadsCount} new ${addedLeadsCount === 1 ? 'lead' : 'leads'} from website chatbots.`);
+      }
+      return addedLeadsCount;
     } catch {
       return 0;
     }
-  }, [websiteBot.widgetId, leads, addLead, showToast]);
+  }, [websiteBots, leads, addLead, organization.ownerId, workspaceMode, firebaseUser, activeBotId, showToast]);
 
   // ---- ORG SETTINGS ----
   const saveOrgSettings = useCallback(
@@ -945,6 +1228,8 @@ export function useWorkspace() {
         | 'notifySales'
         | 'notifyPayments'
         | 'notifyUsage'
+        | 'aiSettings'
+        | 'securitySettings'
       >
     ) => {
       if (workspaceMode === 'cloud' && firebaseUser) {
@@ -961,7 +1246,7 @@ export function useWorkspace() {
         entityType: 'settings',
         entityId: organization.id,
         entityName: patch.businessName,
-        summary: 'Updated business profile and notification preferences.',
+        summary: 'Updated organization, AI configuration, and security preferences.',
         amount: 0,
       });
       showToast('Settings saved.');
@@ -1433,6 +1718,8 @@ export function useWorkspace() {
             message: trimmed,
             idempotencyKey: `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
             currency: organization.currency,
+            preferredModel: organization.aiSettings?.groqModel,
+            temperature: organization.aiSettings?.defaultTemperature,
             history: threadHistory,
             properties: lightweightProperties,
             leads,
@@ -1542,6 +1829,7 @@ export function useWorkspace() {
       leads,
       transactions,
       organization.currency,
+      organization.aiSettings,
       incrementUsage,
       executeOperation,
       messages,
@@ -1562,6 +1850,8 @@ export function useWorkspace() {
     leads,
     transactions,
     websiteBot,
+    websiteBots,
+    activeBotId,
     visitorConversations,
     conversations,
     activeConversationId,
@@ -1588,7 +1878,12 @@ export function useWorkspace() {
     addMember,
     updateMemberRole,
     removeMember,
+    selectWebsiteBot,
+    createWebsiteBot,
     saveWebsiteBot,
+    toggleBotEnabled,
+    deleteWebsiteBot,
+    verifyBotDomain,
     syncWidgetLeads,
     saveOrgSettings,
     createConversation,

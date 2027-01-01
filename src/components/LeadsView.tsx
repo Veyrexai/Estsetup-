@@ -1,17 +1,31 @@
 import React, { useMemo, useState } from 'react';
-import { RefreshCw, Search, Trash2, X } from 'lucide-react';
-import type { ContactType, CurrencyCode, Lead, LeadDraft, LeadSource, LeadStage, Property } from '../types/domain';
+import { Download, FileSpreadsheet, RefreshCw, Search, Trash2, X } from 'lucide-react';
+import type {
+  ContactType,
+  CurrencyCode,
+  Lead,
+  LeadDraft,
+  LeadSource,
+  LeadStage,
+  Organization,
+  Property,
+  WebsiteBotConfig,
+} from '../types/domain';
 import { formatCurrency, formatRelativeDate } from '../lib/businessLogic';
+import { downloadLeadsCsv, downloadLeadsPdf } from '../lib/reportExport';
 
 interface LeadsViewProps {
+  organization: Organization;
   leads: Lead[];
   properties: Property[];
+  bots: WebsiteBotConfig[];
   currency: CurrencyCode;
   openAddSignal: number;
   onAddLead: (draft: LeadDraft) => Promise<Lead>;
   onUpdateLead: (id: string, patch: Partial<LeadDraft>) => Promise<void>;
   onDeleteLead: (id: string) => Promise<void>;
   onSyncWidgetLeads: () => Promise<number>;
+  onNotifyExport?: (msg: string) => void;
 }
 
 const LEAD_STAGES: LeadStage[] = ['New', 'Contacted', 'Viewing Scheduled', 'Offer Made', 'Won', 'Lost'];
@@ -42,18 +56,22 @@ function stageColor(stage: LeadStage): string {
 }
 
 export const LeadsView: React.FC<LeadsViewProps> = ({
+  organization,
   leads,
   properties,
+  bots,
   currency,
   openAddSignal,
   onAddLead,
   onUpdateLead,
   onDeleteLead,
   onSyncWidgetLeads,
+  onNotifyExport,
 }) => {
   const [search, setSearch] = useState('');
   const [stageFilter, setStageFilter] = useState<LeadStage | 'All'>('All');
   const [typeFilter, setTypeFilter] = useState<ContactType | 'All'>('All');
+  const [botFilter, setBotFilter] = useState<string>('All');
   const [syncing, setSyncing] = useState(false);
 
   const [formOpen, setFormOpen] = useState(false);
@@ -76,10 +94,14 @@ export const LeadsView: React.FC<LeadsViewProps> = ({
     return leads.filter((l) => {
       if (stageFilter !== 'All' && l.stage !== stageFilter) return false;
       if (typeFilter !== 'All' && l.contactType !== typeFilter) return false;
+      if (botFilter !== 'All' && (l.widgetId || '') !== botFilter) return false;
       if (!q) return true;
-      return [l.name, l.email, l.phone, l.propertyName, l.source, l.notes].join(' ').toLowerCase().includes(q);
+      return [l.name, l.email, l.phone, l.propertyName, l.source, l.botName || '', l.notes]
+        .join(' ')
+        .toLowerCase()
+        .includes(q);
     });
-  }, [leads, search, stageFilter, typeFilter]);
+  }, [leads, search, stageFilter, typeFilter, botFilter]);
 
   const counts = useMemo(() => {
     const active = leads.filter((l) => l.stage !== 'Won' && l.stage !== 'Lost').length;
@@ -98,6 +120,21 @@ export const LeadsView: React.FC<LeadsViewProps> = ({
     } finally {
       setSyncing(false);
     }
+  }
+
+  function handleExport(fmt: 'csv' | 'pdf') {
+    const scope = [
+      stageFilter !== 'All' ? `Stage: ${stageFilter}` : '',
+      typeFilter !== 'All' ? `Type: ${typeFilter}` : '',
+      botFilter !== 'All' ? `Bot: ${botFilter}` : '',
+    ]
+      .filter(Boolean)
+      .join(' · ') || 'All captured leads';
+    const file =
+      fmt === 'csv'
+        ? downloadLeadsCsv({ organization, leads: filtered, filterSummary: scope })
+        : downloadLeadsPdf({ organization, leads: filtered, filterSummary: scope });
+    onNotifyExport?.(`Downloaded ${file}`);
   }
 
   async function handleSubmit(e: React.FormEvent) {
@@ -148,8 +185,8 @@ export const LeadsView: React.FC<LeadsViewProps> = ({
       </section>
 
       {/* Toolbar */}
-      <section className="flex flex-col sm:flex-row sm:items-center gap-3">
-        <div className="relative flex-1">
+      <section className="flex flex-col lg:flex-row lg:items-center gap-3">
+        <div className="relative flex-1 min-w-[200px]">
           <Search
             className="w-4 h-4 text-[#86909C] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
             aria-hidden="true"
@@ -162,48 +199,86 @@ export const LeadsView: React.FC<LeadsViewProps> = ({
             type="search"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search buyers, sellers, emails, or listings..."
+            placeholder="Search buyers, emails, chatbot, or listings..."
             className="w-full h-10 pl-9 pr-3 text-sm bg-white border border-[#D1D5DB] rounded-lg focus:outline-none focus:border-[#111318]"
           />
         </div>
 
-        <select
-          aria-label="Filter leads by stage"
-          value={stageFilter}
-          onChange={(e) => setStageFilter(e.target.value as LeadStage | 'All')}
-          className="h-10 px-3 text-xs font-medium bg-white border border-[#D1D5DB] rounded-lg focus:outline-none focus:border-[#111318]"
-        >
-          <option value="All">All stages</option>
-          {LEAD_STAGES.map((s) => (
-            <option key={s} value={s}>
-              {s}
-            </option>
-          ))}
-        </select>
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            aria-label="Filter leads by stage"
+            value={stageFilter}
+            onChange={(e) => setStageFilter(e.target.value as LeadStage | 'All')}
+            className="h-10 px-3 text-xs font-medium bg-white border border-[#D1D5DB] rounded-lg focus:outline-none focus:border-[#111318]"
+          >
+            <option value="All">All stages</option>
+            {LEAD_STAGES.map((s) => (
+              <option key={s} value={s}>
+                {s}
+              </option>
+            ))}
+          </select>
 
-        <select
-          aria-label="Filter leads by contact type"
-          value={typeFilter}
-          onChange={(e) => setTypeFilter(e.target.value as ContactType | 'All')}
-          className="h-10 px-3 text-xs font-medium bg-white border border-[#D1D5DB] rounded-lg focus:outline-none focus:border-[#111318]"
-        >
-          <option value="All">All types</option>
-          {CONTACT_TYPES.map((t) => (
-            <option key={t} value={t}>
-              {t}
-            </option>
-          ))}
-        </select>
+          <select
+            aria-label="Filter leads by contact type"
+            value={typeFilter}
+            onChange={(e) => setTypeFilter(e.target.value as ContactType | 'All')}
+            className="h-10 px-3 text-xs font-medium bg-white border border-[#D1D5DB] rounded-lg focus:outline-none focus:border-[#111318]"
+          >
+            <option value="All">All types</option>
+            {CONTACT_TYPES.map((t) => (
+              <option key={t} value={t}>
+                {t}
+              </option>
+            ))}
+          </select>
 
-        <button
-          type="button"
-          onClick={handleSync}
-          disabled={syncing}
-          className="h-10 px-3.5 inline-flex items-center justify-center gap-1.5 text-xs font-medium bg-white border border-[#D1D5DB] text-[#111318] rounded-lg hover:bg-[#F8F9FA] disabled:opacity-50 cursor-pointer whitespace-nowrap"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} aria-hidden="true" />
-          <span>Sync bot leads</span>
-        </button>
+          {bots.length > 0 && (
+            <select
+              aria-label="Filter leads by chatbot"
+              value={botFilter}
+              onChange={(e) => setBotFilter(e.target.value)}
+              className="h-10 px-3 text-xs font-medium bg-white border border-[#D1D5DB] rounded-lg focus:outline-none focus:border-[#111318]"
+            >
+              <option value="All">All chatbots</option>
+              {bots.map((b) => (
+                <option key={b.widgetId} value={b.widgetId}>
+                  {b.botName}
+                </option>
+              ))}
+            </select>
+          )}
+
+          <button
+            type="button"
+            onClick={handleSync}
+            disabled={syncing}
+            className="h-10 px-3 inline-flex items-center justify-center gap-1.5 text-xs font-medium bg-white border border-[#D1D5DB] text-[#111318] rounded-lg hover:bg-[#F8F9FA] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} aria-hidden="true" />
+            <span>Sync bot leads</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleExport('csv')}
+            aria-label="Export Leads CSV"
+            className="h-10 px-3 inline-flex items-center justify-center gap-1.5 text-xs font-medium bg-white border border-[#D1D5DB] text-[#111318] rounded-lg hover:bg-[#F8F9FA] cursor-pointer whitespace-nowrap"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5 text-[#0F766E]" aria-hidden="true" />
+            <span>CSV</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleExport('pdf')}
+            aria-label="Export Leads PDF"
+            className="h-10 px-3 inline-flex items-center justify-center gap-1.5 text-xs font-medium bg-[#111318] text-white rounded-lg hover:bg-[#262B35] cursor-pointer whitespace-nowrap"
+          >
+            <Download className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>PDF</span>
+          </button>
+        </div>
       </section>
 
       {/* Table */}
@@ -212,15 +287,16 @@ export const LeadsView: React.FC<LeadsViewProps> = ({
           <div className="p-12 text-center space-y-2">
             <h3 className="text-base font-semibold text-[#111318]">No matching leads</h3>
             <p className="text-sm text-[#6E7785]">
-              Add a buyer or seller inquiry, use AI Chat ("Add lead Maya Patel for Harbor Loft"), or collect leads via the Website AI Bot.
+              Add a buyer or seller inquiry, use AI Manager ("Add lead Maya Patel for Harbor Loft"), or collect leads via your embedded chatbots.
             </p>
           </div>
         ) : (
-          <table className="w-full text-left border-collapse min-w-[760px]">
+          <table className="w-full text-left border-collapse min-w-[820px]">
             <thead>
               <tr className="border-b border-[#E4E7EB] text-xs font-medium text-[#6E7785]">
                 <th className="py-3 px-4">Contact</th>
                 <th className="py-3 px-4">Type · Source</th>
+                <th className="py-3 px-4">Chatbot</th>
                 <th className="py-3 px-4">Property</th>
                 <th className="py-3 px-4">Budget</th>
                 <th className="py-3 px-4">Stage</th>
@@ -242,6 +318,15 @@ export const LeadsView: React.FC<LeadsViewProps> = ({
                     <span className="font-medium text-[#111318]">{lead.contactType}</span>
                     <span className="mx-1.5 text-[#D1D5DB]">·</span>
                     <span>{lead.source}</span>
+                  </td>
+                  <td className="py-3.5 px-4 text-xs text-[#4E5663]">
+                    {lead.botName ? (
+                      <span className="font-medium text-[#111318]">{lead.botName}</span>
+                    ) : lead.source === 'Website Bot' ? (
+                      <span>Website Assistant</span>
+                    ) : (
+                      <span className="text-[#86909C]">—</span>
+                    )}
                   </td>
                   <td className="py-3.5 px-4 text-xs text-[#4E5663]">
                     <div>{lead.propertyName || 'General inquiry'}</div>

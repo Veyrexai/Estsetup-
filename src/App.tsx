@@ -3,10 +3,13 @@ import type { AppRoute, SurfaceMode } from './types/domain';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AppShell } from './components/AppShell';
 import { HomeView } from './components/HomeView';
+import { ChatbotsListView } from './components/ChatbotsListView';
 import { PortfolioView } from './components/PortfolioView';
 import { ChatView } from './components/ChatView';
 import { ProfileView } from './components/ProfileView';
+import { ConversationsView } from './components/ConversationsView';
 import { LeadsView } from './components/LeadsView';
+import { InstallationWizardView } from './components/InstallationWizardView';
 import { TransactionsView } from './components/TransactionsView';
 import { WebsiteBotView } from './components/WebsiteBotView';
 import { AnalyticsView } from './components/AnalyticsView';
@@ -59,6 +62,7 @@ function EstsetupWorkspace({
 }) {
   const [route, setRoute] = useState<AppRoute>(initialRoute);
   const [addPropertySignal, setAddPropertySignal] = useState(0);
+  const [addBotSignal, setAddBotSignal] = useState(0);
   const [addLeadSignal, setAddLeadSignal] = useState(0);
   const [addTxSignal, setAddTxSignal] = useState(0);
   const [inviteMemberSignal, setInviteMemberSignal] = useState(0);
@@ -69,6 +73,15 @@ function EstsetupWorkspace({
   const handlePrimaryAction = () => {
     if (route === 'portfolio') {
       setAddPropertySignal((n) => n + 1);
+    } else if (route === 'chatbots') {
+      setAddBotSignal((n) => n + 1);
+    } else if (route === 'bot') {
+      setRoute('install');
+    } else if (route === 'install') {
+      setRoute('chatbots');
+      setAddBotSignal((n) => n + 1);
+    } else if (route === 'conversations') {
+      void ws.syncWidgetLeads();
     } else if (route === 'leads') {
       setAddLeadSignal((n) => n + 1);
     } else if (route === 'transactions') {
@@ -79,20 +92,27 @@ function EstsetupWorkspace({
       setRoute('portfolio');
       setAddPropertySignal((n) => n + 1);
     } else {
-      setRoute('chat');
+      setRoute('chatbots');
+      setAddBotSignal((n) => n + 1);
     }
   };
 
   const primaryActionLabel =
     route === 'portfolio' || route === 'chat'
       ? 'Add property'
-      : route === 'leads'
-        ? 'Add lead'
-        : route === 'transactions'
-          ? 'Record payment'
-          : route === 'team'
-            ? 'Invite member'
-            : 'New update';
+      : route === 'chatbots' || route === 'install' || route === 'home'
+        ? 'New chatbot'
+        : route === 'bot'
+          ? 'Install widget'
+          : route === 'conversations'
+            ? 'Sync chats'
+            : route === 'leads'
+              ? 'Add lead'
+              : route === 'transactions'
+                ? 'Record payment'
+                : route === 'team'
+                  ? 'Invite member'
+                  : 'New chatbot';
 
   const handleQuickPrompt = (prompt: string) => {
     setPendingChatPrompt(prompt);
@@ -125,12 +145,73 @@ function EstsetupWorkspace({
         <HomeView
           organization={ws.organization}
           properties={ws.properties}
+          leads={ws.leads}
+          websiteBots={ws.websiteBots}
+          visitorConversations={ws.visitorConversations}
+          usage={ws.usage}
           auditLogs={ws.auditLogs}
           workspaceMode={ws.workspaceMode}
           loading={ws.loading}
           onNavigate={setRoute}
           onQuickPrompt={handleQuickPrompt}
           onLoadSampleData={ws.loadSampleDataIntoCloud}
+        />
+      )}
+
+      {route === 'chatbots' && (
+        <ChatbotsListView
+          bots={ws.websiteBots}
+          activeBotId={ws.activeBotId}
+          openCreateSignal={addBotSignal}
+          onSelectBot={ws.selectWebsiteBot}
+          onCreateBot={ws.createWebsiteBot}
+          onToggleEnabled={ws.toggleBotEnabled}
+          onDeleteBot={ws.deleteWebsiteBot}
+          onEditBuilder={(botId) => {
+            ws.selectWebsiteBot(botId);
+            setRoute('bot');
+          }}
+          onOpenInstall={(botId) => {
+            ws.selectWebsiteBot(botId);
+            setRoute('install');
+          }}
+          onOpenConversations={(botId) => {
+            ws.selectWebsiteBot(botId);
+            setRoute('conversations');
+          }}
+        />
+      )}
+
+      {route === 'bot' && (
+        <WebsiteBotView
+          bot={ws.websiteBot}
+          bots={ws.websiteBots}
+          properties={ws.properties}
+          visitorConversations={ws.visitorConversations}
+          onSelectBot={ws.selectWebsiteBot}
+          onSaveBot={ws.saveWebsiteBot}
+          onSyncWidgetLeads={ws.syncWidgetLeads}
+          onOpenInstallWizard={() => setRoute('install')}
+        />
+      )}
+
+      {route === 'conversations' && (
+        <ConversationsView
+          conversations={ws.visitorConversations}
+          bots={ws.websiteBots}
+          onSyncWidgetLeads={ws.syncWidgetLeads}
+          onOpenLeads={() => setRoute('leads')}
+        />
+      )}
+
+      {route === 'install' && (
+        <InstallationWizardView
+          bots={ws.websiteBots}
+          activeBot={ws.websiteBot}
+          onSelectBot={ws.selectWebsiteBot}
+          onCreateBot={ws.createWebsiteBot}
+          onSaveBot={ws.saveWebsiteBot}
+          onVerifyDomain={ws.verifyBotDomain}
         />
       )}
 
@@ -157,14 +238,17 @@ function EstsetupWorkspace({
 
       {route === 'leads' && (
         <LeadsView
+          organization={ws.organization}
           leads={ws.leads}
           properties={ws.properties}
+          bots={ws.websiteBots}
           currency={ws.organization.currency}
           openAddSignal={addLeadSignal}
           onAddLead={ws.addLead}
           onUpdateLead={ws.updateLead}
           onDeleteLead={ws.deleteLead}
           onSyncWidgetLeads={ws.syncWidgetLeads}
+          onNotifyExport={(msg) => ws.showToast(msg, 'success')}
         />
       )}
 
@@ -175,16 +259,6 @@ function EstsetupWorkspace({
           currency={ws.organization.currency}
           openAddSignal={addTxSignal}
           onRecordTransaction={ws.recordTransaction}
-        />
-      )}
-
-      {route === 'bot' && (
-        <WebsiteBotView
-          bot={ws.websiteBot}
-          properties={ws.properties}
-          visitorConversations={ws.visitorConversations}
-          onSaveBot={ws.saveWebsiteBot}
-          onSyncWidgetLeads={ws.syncWidgetLeads}
         />
       )}
 
@@ -247,6 +321,7 @@ function EstsetupWorkspace({
           organization={ws.organization}
           properties={ws.properties}
           transactions={ws.transactions}
+          bots={ws.websiteBots}
           usage={ws.usage}
           aiStatus={ws.aiStatus}
           workspaceMode={ws.workspaceMode}
@@ -263,7 +338,7 @@ function EstsetupWorkspace({
         <div
           role="status"
           aria-live="polite"
-          className={`fixed top-16 lg:top-20 right-4 lg:right-8 z-50 px-4 py-2.5 rounded-lg text-xs font-medium shadow-lg animate-panel-in ${
+          className={`fixed bottom-20 md:bottom-6 right-4 lg:right-8 z-50 px-4 py-2.5 rounded-lg text-xs font-medium shadow-lg animate-panel-in ${
             ws.toast.tone === 'error' ? 'bg-[#B91C1C] text-white' : 'bg-[#111318] text-white'
           }`}
         >

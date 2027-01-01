@@ -22,6 +22,8 @@
         "notifySales": { "type": "boolean" },
         "notifyPayments": { "type": "boolean" },
         "notifyUsage": { "type": "boolean" },
+        "aiSettings": { "type": "object" },
+        "securitySettings": { "type": "object" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -115,6 +117,8 @@
         "notes": { "type": "string", "maxLength": 1500 },
         "preferredDate": { "type": "string", "maxLength": 40 },
         "assignedTo": { "type": "string", "maxLength": 100 },
+        "widgetId": { "type": "string", "maxLength": 64 },
+        "botName": { "type": "string", "maxLength": 80 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -149,13 +153,23 @@
         "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "widgetId": { "type": "string", "minLength": 6, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "botName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 300 },
         "welcomeMessage": { "type": "string", "minLength": 1, "maxLength": 500 },
         "brandColor": { "type": "string", "maxLength": 16, "pattern": "^#[0-9a-fA-F]{6}$" },
+        "avatarUrl": { "type": "string", "maxLength": 220000 },
+        "theme": { "type": "string", "enum": ["light", "dark"] },
+        "position": { "type": "string", "enum": ["bottom-right", "bottom-left"] },
+        "personality": { "type": "string", "enum": ["professional", "friendly", "concise", "luxury"] },
+        "aiModel": { "type": "string", "maxLength": 100 },
+        "temperature": { "type": "number" },
         "businessSummary": { "type": "string", "maxLength": 1200 },
         "enabled": { "type": "boolean" },
         "includeSoldListings": { "type": "boolean" },
         "collectPhone": { "type": "boolean" },
         "bookingEnabled": { "type": "boolean" },
+        "domainVerificationStatus": { "type": "string", "enum": ["pending", "verified", "failed"] },
+        "verifiedDomain": { "type": "string", "maxLength": 160 },
+        "verifiedAt": { "type": "string", "maxLength": 64 },
         "totalConversations": { "type": "number" },
         "totalMessages": { "type": "number" },
         "totalLeadsCaptured": { "type": "number" },
@@ -163,6 +177,25 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerId", "widgetId", "botName", "welcomeMessage", "brandColor", "businessSummary", "enabled", "includeSoldListings", "collectPhone", "bookingEnabled", "createdAt", "updatedAt"]
+    },
+    "VisitorConversation": {
+      "title": "VisitorConversation",
+      "description": "Public website visitor chat transcript and inquiry metadata synced to a tenant organization.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "widgetId": { "type": "string", "minLength": 6, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "botName": { "type": "string", "maxLength": 80 },
+        "visitorName": { "type": "string", "maxLength": 120 },
+        "visitorEmail": { "type": "string", "maxLength": 160 },
+        "visitorPhone": { "type": "string", "maxLength": 40 },
+        "visitorDomain": { "type": "string", "maxLength": 160 },
+        "interestedProperty": { "type": "string", "maxLength": 160 },
+        "leadCaptured": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "widgetId", "visitorName", "visitorEmail", "visitorDomain", "leadCaptured", "createdAt", "updatedAt"]
     },
     "ChatMessage": {
       "title": "ChatMessage",
@@ -269,6 +302,10 @@
     "/organizations/{orgId}/websiteBots/{botId}": {
       "schema": { "$ref": "#/entities/WebsiteBot" },
       "description": "Tenant-isolated embeddable public website AI bot configurations."
+    },
+    "/organizations/{orgId}/visitorConversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/VisitorConversation" },
+      "description": "Tenant-isolated website visitor chat transcripts and lead attribution."
     },
     "/organizations/{orgId}/chatMessages/{messageId}": {
       "schema": { "$ref": "#/entities/ChatMessage" },

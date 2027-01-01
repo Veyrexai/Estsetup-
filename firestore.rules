@@ -47,6 +47,26 @@ service cloud.firestore {
       return (val is int || val is float) && val >= 0;
     }
 
+    function isValidAiSettings(cfg) {
+      return cfg is map
+        && cfg.keys().hasAll(['defaultProvider', 'groqModel', 'openRouterModel', 'defaultTemperature', 'monthlyMessageLimit'])
+        && cfg.keys().hasOnly(['defaultProvider', 'groqModel', 'openRouterModel', 'defaultTemperature', 'monthlyMessageLimit'])
+        && cfg.defaultProvider in ['groq', 'openrouter']
+        && cfg.groqModel is string && cfg.groqModel.size() <= 100
+        && cfg.openRouterModel is string && cfg.openRouterModel.size() <= 100
+        && isNonNegNumber(cfg.defaultTemperature) && cfg.defaultTemperature <= 1
+        && isNonNegNumber(cfg.monthlyMessageLimit) && cfg.monthlyMessageLimit <= 500000;
+    }
+
+    function isValidSecuritySettings(cfg) {
+      return cfg is map
+        && cfg.keys().hasAll(['enforceDomainAllowlist', 'requireOriginHeader', 'spamProtectionEnabled'])
+        && cfg.keys().hasOnly(['enforceDomainAllowlist', 'requireOriginHeader', 'spamProtectionEnabled'])
+        && cfg.enforceDomainAllowlist is bool
+        && cfg.requireOriginHeader is bool
+        && cfg.spamProtectionEnabled is bool;
+    }
+
     function isValidOrganization(data, orgId) {
       return data.keys().hasAll([
         'ownerId', 'businessName', 'ownerName', 'contactEmail', 'contactPhone',
@@ -58,7 +78,8 @@ service cloud.firestore {
         'ownerId', 'businessName', 'ownerName', 'contactEmail', 'contactPhone',
         'currency', 'timezone', 'assetModule', 'planName', 'subscriptionStatus',
         'setupFee', 'monthlyFee', 'includedMessages', 'overagePerMessage',
-        'notifySales', 'notifyPayments', 'notifyUsage', 'createdAt', 'updatedAt'
+        'notifySales', 'notifyPayments', 'notifyUsage', 'aiSettings', 'securitySettings',
+        'createdAt', 'updatedAt'
       ])
       && data.ownerId is string && data.ownerId == orgId
       && data.businessName is string && data.businessName.size() >= 1 && data.businessName.size() <= 120
@@ -77,6 +98,8 @@ service cloud.firestore {
       && data.notifySales is bool
       && data.notifyPayments is bool
       && data.notifyUsage is bool
+      && (!('aiSettings' in data) || isValidAiSettings(data.aiSettings))
+      && (!('securitySettings' in data) || isValidSecuritySettings(data.securitySettings))
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
     }
@@ -172,7 +195,7 @@ service cloud.firestore {
       && data.keys().hasOnly([
         'ownerId', 'name', 'email', 'phone', 'contactType', 'stage', 'source',
         'propertyId', 'propertyName', 'budget', 'notes', 'preferredDate', 'assignedTo',
-        'createdAt', 'updatedAt'
+        'widgetId', 'botName', 'createdAt', 'updatedAt'
       ])
       && data.ownerId is string && data.ownerId == orgId
       && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
@@ -187,6 +210,8 @@ service cloud.firestore {
       && data.notes is string && data.notes.size() <= 1500
       && data.preferredDate is string && data.preferredDate.size() <= 40
       && data.assignedTo is string && data.assignedTo.size() <= 100
+      && (!('widgetId' in data) || (data.widgetId is string && data.widgetId.size() <= 64))
+      && (!('botName' in data) || (data.botName is string && data.botName.size() <= 80))
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
     }
@@ -225,16 +250,25 @@ service cloud.firestore {
         'totalLeadsCaptured', 'lastActiveAt', 'createdAt', 'updatedAt'
       ])
       && data.keys().hasOnly([
-        'ownerId', 'widgetId', 'botName', 'welcomeMessage', 'brandColor',
+        'ownerId', 'widgetId', 'botName', 'description', 'welcomeMessage', 'brandColor',
+        'avatarUrl', 'theme', 'position', 'personality', 'aiModel', 'temperature',
         'businessSummary', 'faqs', 'allowedDomains', 'enabled', 'includeSoldListings',
-        'collectPhone', 'bookingEnabled', 'totalConversations', 'totalMessages',
+        'collectPhone', 'bookingEnabled', 'domainVerificationStatus', 'verifiedDomain',
+        'verifiedAt', 'totalConversations', 'totalMessages',
         'totalLeadsCaptured', 'lastActiveAt', 'createdAt', 'updatedAt'
       ])
       && data.ownerId is string && data.ownerId == orgId
       && data.widgetId is string && data.widgetId.size() >= 6 && data.widgetId.size() <= 64 && data.widgetId.matches('^[a-zA-Z0-9_\\-]+$')
       && data.botName is string && data.botName.size() >= 1 && data.botName.size() <= 80
+      && (!('description' in data) || (data.description is string && data.description.size() <= 300))
       && data.welcomeMessage is string && data.welcomeMessage.size() >= 1 && data.welcomeMessage.size() <= 500
       && data.brandColor is string && data.brandColor.matches('^#[0-9a-fA-F]{6}$')
+      && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 220000))
+      && (!('theme' in data) || data.theme in ['light', 'dark'])
+      && (!('position' in data) || data.position in ['bottom-right', 'bottom-left'])
+      && (!('personality' in data) || data.personality in ['professional', 'friendly', 'concise', 'luxury'])
+      && (!('aiModel' in data) || (data.aiModel is string && data.aiModel.size() <= 100))
+      && (!('temperature' in data) || (isNonNegNumber(data.temperature) && data.temperature <= 1))
       && data.businessSummary is string && data.businessSummary.size() <= 1200
       && data.faqs is list && data.faqs.size() <= 20 && (data.faqs.size() == 0 || data.faqs[0] is map)
       && data.allowedDomains is list && data.allowedDomains.size() <= 15 && (data.allowedDomains.size() == 0 || data.allowedDomains[0] is string)
@@ -242,10 +276,36 @@ service cloud.firestore {
       && data.includeSoldListings is bool
       && data.collectPhone is bool
       && data.bookingEnabled is bool
+      && (!('domainVerificationStatus' in data) || data.domainVerificationStatus in ['pending', 'verified', 'failed'])
+      && (!('verifiedDomain' in data) || (data.verifiedDomain is string && data.verifiedDomain.size() <= 160))
+      && (!('verifiedAt' in data) || (data.verifiedAt is string && data.verifiedAt.size() <= 64))
       && isNonNegNumber(data.totalConversations)
       && isNonNegNumber(data.totalMessages)
       && isNonNegNumber(data.totalLeadsCaptured)
       && data.lastActiveAt is timestamp
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidVisitorConversation(data, orgId) {
+      return data.keys().hasAll([
+        'ownerId', 'widgetId', 'visitorName', 'visitorEmail', 'visitorDomain',
+        'leadCaptured', 'messages', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerId', 'widgetId', 'botName', 'visitorName', 'visitorEmail', 'visitorPhone',
+        'visitorDomain', 'interestedProperty', 'leadCaptured', 'messages', 'createdAt', 'updatedAt'
+      ])
+      && data.ownerId is string && data.ownerId == orgId
+      && data.widgetId is string && data.widgetId.size() >= 6 && data.widgetId.size() <= 64 && data.widgetId.matches('^[a-zA-Z0-9_\\-]+$')
+      && (!('botName' in data) || (data.botName is string && data.botName.size() <= 80))
+      && data.visitorName is string && data.visitorName.size() <= 120
+      && data.visitorEmail is string && data.visitorEmail.size() <= 160
+      && (!('visitorPhone' in data) || (data.visitorPhone is string && data.visitorPhone.size() <= 40))
+      && data.visitorDomain is string && data.visitorDomain.size() <= 160
+      && (!('interestedProperty' in data) || (data.interestedProperty is string && data.interestedProperty.size() <= 160))
+      && data.leadCaptured is bool
+      && data.messages is list && data.messages.size() <= 60 && (data.messages.size() == 0 || data.messages[0] is map)
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
     }
@@ -326,7 +386,8 @@ service cloud.firestore {
         && (
           (isVerifiedOwner(orgId) && incoming().diff(existing()).affectedKeys().hasOnly([
             'businessName', 'ownerName', 'contactEmail', 'contactPhone',
-            'currency', 'timezone', 'notifySales', 'notifyPayments', 'notifyUsage', 'updatedAt'
+            'currency', 'timezone', 'notifySales', 'notifyPayments', 'notifyUsage',
+            'aiSettings', 'securitySettings', 'updatedAt'
           ])) ||
           (isPlatformAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
             'planName', 'subscriptionStatus', 'setupFee', 'monthlyFee',
@@ -437,7 +498,8 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'name', 'email', 'phone', 'contactType', 'stage', 'source',
-            'propertyId', 'propertyName', 'budget', 'notes', 'preferredDate', 'assignedTo', 'updatedAt'
+            'propertyId', 'propertyName', 'budget', 'notes', 'preferredDate', 'assignedTo',
+            'widgetId', 'botName', 'updatedAt'
           ]);
 
         allow delete: if isValidId(orgId) && isValidId(leadId) && isVerifiedOwner(orgId);
@@ -490,13 +552,44 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly([
-            'botName', 'welcomeMessage', 'brandColor', 'businessSummary',
+            'botName', 'description', 'welcomeMessage', 'brandColor', 'avatarUrl',
+            'theme', 'position', 'personality', 'aiModel', 'temperature', 'businessSummary',
             'faqs', 'allowedDomains', 'enabled', 'includeSoldListings',
-            'collectPhone', 'bookingEnabled', 'totalConversations', 'totalMessages',
+            'collectPhone', 'bookingEnabled', 'domainVerificationStatus', 'verifiedDomain',
+            'verifiedAt', 'totalConversations', 'totalMessages',
             'totalLeadsCaptured', 'lastActiveAt', 'updatedAt'
           ]);
 
         allow delete: if isValidId(orgId) && isValidId(botId) && isVerifiedOwner(orgId);
+      }
+
+      // Public Website Visitor Conversations
+      match /visitorConversations/{conversationId} {
+        allow get: if isValidId(orgId) && isValidId(conversationId) && (isOwner(orgId) || isPlatformAdmin());
+        allow list: if isOwner(orgId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isValidId(orgId)
+          && isValidId(conversationId)
+          && isVerifiedOwner(orgId)
+          && isValidVisitorConversation(incoming(), orgId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/organizations/$(orgId));
+
+        allow update: if isValidId(orgId)
+          && isValidId(conversationId)
+          && isVerifiedOwner(orgId)
+          && isValidVisitorConversation(incoming(), orgId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().widgetId == existing().widgetId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'botName', 'visitorName', 'visitorEmail', 'visitorPhone',
+            'visitorDomain', 'interestedProperty', 'leadCaptured', 'messages', 'updatedAt'
+          ]);
+
+        allow delete: if isValidId(orgId) && isValidId(conversationId) && isVerifiedOwner(orgId);
       }
 
       // Internal Chat Messages

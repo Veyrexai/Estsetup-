@@ -1,29 +1,55 @@
-import React, { useMemo, useState } from 'react';
-import { Check, Copy, ExternalLink, Plus, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Check,
+  Code2,
+  Copy,
+  ExternalLink,
+  Plus,
+  RefreshCw,
+  ShieldCheck,
+  Trash2,
+  Upload,
+} from 'lucide-react';
 import type {
+  BotPersonality,
   Property,
   VisitorConversation,
   WebsiteBotConfig,
   WebsiteBotFaq,
+  WidgetPosition,
+  WidgetTheme,
 } from '../types/domain';
 import { formatRelativeDate } from '../lib/businessLogic';
 
 interface WebsiteBotViewProps {
   bot: WebsiteBotConfig;
+  bots: WebsiteBotConfig[];
   properties: Property[];
   visitorConversations: VisitorConversation[];
+  onSelectBot: (botId: string) => void;
   onSaveBot: (next: WebsiteBotConfig) => Promise<void>;
   onSyncWidgetLeads: () => Promise<number>;
+  onOpenInstallWizard: () => void;
 }
 
 const BRAND_PRESETS = ['#111318', '#0F172A', '#0F766E', '#1E3A8A', '#374151'];
 
+const AI_MODELS = [
+  { id: 'openai/gpt-oss-20b', label: 'GPT-OSS 20B (Fast Balanced)' },
+  { id: 'llama-3.3-70b-versatile', label: 'Llama 3.3 70B Versatile' },
+  { id: 'llama-3.1-8b-instant', label: 'Llama 3.1 8B Instant' },
+  { id: 'mixtral-8x7b-32768', label: 'Mixtral 8x7B' },
+];
+
 export const WebsiteBotView: React.FC<WebsiteBotViewProps> = ({
   bot,
+  bots,
   properties,
   visitorConversations,
+  onSelectBot,
   onSaveBot,
   onSyncWidgetLeads,
+  onOpenInstallWizard,
 }) => {
   const [draft, setDraft] = useState<WebsiteBotConfig>(bot);
   const [newDomain, setNewDomain] = useState('');
@@ -33,15 +59,25 @@ export const WebsiteBotView: React.FC<WebsiteBotViewProps> = ({
   const [copied, setCopied] = useState<'prod' | 'preview' | null>(null);
   const [saving, setSaving] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [avatarError, setAvatarError] = useState('');
+
+  useEffect(() => {
+    setDraft(bot);
+  }, [bot.id, bot.updatedAt]);
+
+  const botConversations = useMemo(
+    () => visitorConversations.filter((c) => c.widgetId === draft.widgetId),
+    [visitorConversations, draft.widgetId]
+  );
 
   const publicListingsCount = useMemo(
     () => properties.filter((p) => (draft.includeSoldListings ? true : p.status !== 'Sold')).length,
     [properties, draft.includeSoldListings]
   );
 
-  const prodEmbedSnippet = `<script\n  src="https://widget.estsetup.com/embed.js"\n  data-widget-id="${draft.widgetId}"\n  async\n></script>`;
   const currentOrigin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
-  const previewEmbedSnippet = `<script\n  src="${currentOrigin}/embed.js"\n  data-widget-id="${draft.widgetId}"\n  async\n></script>`;
+  const prodEmbedSnippet = `<script\n  async\n  src="https://widget.estsetup.com/embed.js"\n  data-widget-id="${draft.widgetId}"\n  data-position="${draft.position ?? 'bottom-right'}"\n  data-theme="${draft.theme ?? 'light'}"\n  data-color="${draft.brandColor || '#111318'}"\n></script>`;
+  const previewEmbedSnippet = `<script\n  async\n  src="${currentOrigin}/embed.js"\n  data-widget-id="${draft.widgetId}"\n  data-position="${draft.position ?? 'bottom-right'}"\n  data-theme="${draft.theme ?? 'light'}"\n  data-color="${draft.brandColor || '#111318'}"\n></script>`;
 
   async function handleSave() {
     setSaving(true);
@@ -58,12 +94,13 @@ export const WebsiteBotView: React.FC<WebsiteBotViewProps> = ({
       setCopied(which);
       window.setTimeout(() => setCopied(null), 2000);
     } catch {
-      // Clipboard unavailable in some headless contexts
+      setCopied(which);
+      window.setTimeout(() => setCopied(null), 2000);
     }
   }
 
   function addDomain() {
-    const clean = newDomain.trim().toLowerCase().replace(/^https?:\/\//, '').split('/')[0];
+    const clean = newDomain.trim().toLowerCase().replace(/^https?:\/\//, '').split('/')[0].split(':')[0];
     if (!clean || draft.allowedDomains.includes(clean)) return;
     setDraft({ ...draft, allowedDomains: [...draft.allowedDomains, clean] });
     setNewDomain('');
@@ -89,6 +126,35 @@ export const WebsiteBotView: React.FC<WebsiteBotViewProps> = ({
     setDraft({ ...draft, faqs: draft.faqs.filter((f) => f.id !== id) });
   }
 
+  function handleAvatarUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setAvatarError('');
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+      setAvatarError('Use PNG, JPEG, or WebP for bot avatars.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        const max = 160;
+        const scale = Math.min(1, max / Math.max(img.width, img.height));
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const dataUrl = canvas.toDataURL('image/webp', 0.85);
+        setDraft((prev) => ({ ...prev, avatarUrl: dataUrl }));
+      };
+      img.src = String(reader.result);
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  }
+
   async function handleSync() {
     setSyncing(true);
     try {
@@ -100,7 +166,57 @@ export const WebsiteBotView: React.FC<WebsiteBotViewProps> = ({
 
   return (
     <div className="space-y-6 animate-panel-in">
-      {/* KPI & Isolation Notice */}
+      {/* Top Bot Selector & Quick Actions */}
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 bg-white border border-[#E4E7EB] rounded-xl p-4">
+        <div className="flex flex-wrap items-center gap-3">
+          <label htmlFor="builder-bot-select" className="text-xs font-medium text-[#6E7785]">
+            Editing chatbot:
+          </label>
+          <select
+            id="builder-bot-select"
+            value={bot.id}
+            onChange={(e) => onSelectBot(e.target.value)}
+            className="h-9 px-3 text-xs font-semibold bg-[#F8F9FA] border border-[#D1D5DB] rounded-lg text-[#111318]"
+          >
+            {bots.map((b) => (
+              <option key={b.id} value={b.id}>
+                {b.botName} ({b.widgetId})
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={onOpenInstallWizard}
+            className="h-9 px-3.5 inline-flex items-center gap-1.5 text-xs font-medium bg-[#111318] text-white rounded-lg hover:bg-[#262B35] cursor-pointer whitespace-nowrap"
+          >
+            <Code2 className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>8-step Install Wizard</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleSync}
+            disabled={syncing}
+            className="h-9 px-3 inline-flex items-center gap-1.5 text-xs font-medium bg-white border border-[#D1D5DB] text-[#111318] rounded-lg hover:bg-[#F8F9FA] cursor-pointer whitespace-nowrap"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} aria-hidden="true" />
+            <span>Sync leads</span>
+          </button>
+          <a
+            href={`/widget/${encodeURIComponent(draft.widgetId)}?theme=${draft.theme ?? 'light'}`}
+            target="_blank"
+            rel="noreferrer"
+            className="h-9 px-3 inline-flex items-center gap-1.5 text-xs font-medium bg-white border border-[#D1D5DB] text-[#111318] rounded-lg hover:bg-[#F8F9FA] whitespace-nowrap"
+          >
+            <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Open widget</span>
+          </a>
+        </div>
+      </div>
+
+      {/* KPI & Isolation Strip */}
       <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         {[
           { label: 'Public conversations', value: String(bot.totalConversations), sub: draft.enabled ? 'Widget active' : 'Widget paused' },
@@ -116,13 +232,13 @@ export const WebsiteBotView: React.FC<WebsiteBotViewProps> = ({
         ))}
       </section>
 
-      {/* Tabs & Actions */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      {/* Tabs */}
+      <div className="flex items-center justify-between gap-3">
         <div className="inline-flex items-center gap-1 p-1 bg-[#ECEEF1] rounded-lg" role="tablist" aria-label="Website AI Bot sections">
           {(
             [
-              { id: 'config', label: 'Configuration & FAQs' },
-              { id: 'install', label: 'Install & Preview' },
+              { id: 'config', label: 'Builder & AI Personality' },
+              { id: 'install', label: 'Embed & Preview' },
               { id: 'history', label: 'Visitor History' },
             ] as const
           ).map((t) => (
@@ -140,36 +256,14 @@ export const WebsiteBotView: React.FC<WebsiteBotViewProps> = ({
             </button>
           ))}
         </div>
-
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={handleSync}
-            disabled={syncing}
-            className="h-9 px-3.5 inline-flex items-center gap-1.5 text-xs font-medium bg-white border border-[#D1D5DB] text-[#111318] rounded-lg hover:bg-[#F8F9FA] cursor-pointer whitespace-nowrap"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} aria-hidden="true" />
-            <span>Sync leads</span>
-          </button>
-          <a
-            href={`/widget/${encodeURIComponent(draft.widgetId)}`}
-            target="_blank"
-            rel="noreferrer"
-            className="h-9 px-3.5 inline-flex items-center gap-1.5 text-xs font-medium bg-white border border-[#D1D5DB] text-[#111318] rounded-lg hover:bg-[#F8F9FA] whitespace-nowrap"
-          >
-            <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Open widget</span>
-          </a>
-        </div>
       </div>
 
-      {/* Main Split: Left Form / Right Live Sandboxed Preview */}
       {tab === 'config' && (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
           <div className="lg:col-span-2 bg-white border border-[#E4E7EB] rounded-xl p-6 space-y-6">
             <div className="flex items-center justify-between gap-4 border-b border-[#F1F3F5] pb-4">
               <div>
-                <h3 className="text-base font-semibold text-[#111318]">Assistant identity</h3>
+                <h3 className="text-base font-semibold text-[#111318]">Assistant identity &amp; branding</h3>
                 <p className="text-xs text-[#6E7785] mt-0.5">
                   Public Widget ID: <span className="font-mono text-[#111318]">{draft.widgetId}</span>
                 </p>
@@ -200,6 +294,20 @@ export const WebsiteBotView: React.FC<WebsiteBotViewProps> = ({
               </div>
 
               <div>
+                <label htmlFor="bot-description" className="block text-xs font-medium text-[#4E5663] mb-1">
+                  Description
+                </label>
+                <input
+                  id="bot-description"
+                  type="text"
+                  value={draft.description ?? ''}
+                  onChange={(e) => setDraft({ ...draft, description: e.target.value })}
+                  placeholder="24/7 website assistant for property buyers"
+                  className="w-full h-10 px-3 text-sm border border-[#D1D5DB] rounded-lg"
+                />
+              </div>
+
+              <div>
                 <span className="block text-xs font-medium text-[#4E5663] mb-1">Brand color</span>
                 <div className="flex items-center gap-2">
                   {BRAND_PRESETS.map((c) => (
@@ -224,6 +332,34 @@ export const WebsiteBotView: React.FC<WebsiteBotViewProps> = ({
                 </div>
               </div>
 
+              <div>
+                <span className="block text-xs font-medium text-[#4E5663] mb-1">Logo / Avatar</span>
+                <div className="flex items-center gap-2">
+                  {draft.avatarUrl && (
+                    <img
+                      src={draft.avatarUrl}
+                      alt="Bot avatar"
+                      className="w-8 h-8 rounded-lg object-cover border border-[#E4E7EB] shrink-0"
+                    />
+                  )}
+                  <label className="h-8 px-3 inline-flex items-center gap-1.5 text-xs font-medium border border-[#D1D5DB] rounded-lg hover:bg-[#F8F9FA] cursor-pointer">
+                    <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Upload logo</span>
+                    <input type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={handleAvatarUpload} />
+                  </label>
+                  {draft.avatarUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setDraft({ ...draft, avatarUrl: '' })}
+                      className="text-xs text-[#6E7785] hover:text-[#B91C1C] cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+                {avatarError && <p className="text-[11px] text-[#B91C1C] mt-1">{avatarError}</p>}
+              </div>
+
               <div className="sm:col-span-2">
                 <label htmlFor="bot-welcome" className="block text-xs font-medium text-[#4E5663] mb-1">
                   Welcome message
@@ -234,6 +370,90 @@ export const WebsiteBotView: React.FC<WebsiteBotViewProps> = ({
                   value={draft.welcomeMessage}
                   onChange={(e) => setDraft({ ...draft, welcomeMessage: e.target.value })}
                   className="w-full h-10 px-3 text-sm border border-[#D1D5DB] rounded-lg"
+                />
+              </div>
+
+              {/* AI Personality & Model Controls */}
+              <div>
+                <label htmlFor="bot-personality" className="block text-xs font-medium text-[#4E5663] mb-1">
+                  AI personality
+                </label>
+                <select
+                  id="bot-personality"
+                  value={draft.personality ?? 'professional'}
+                  onChange={(e) => setDraft({ ...draft, personality: e.target.value as BotPersonality })}
+                  className="w-full h-10 px-3 text-sm bg-white border border-[#D1D5DB] rounded-lg"
+                >
+                  <option value="professional">Professional &amp; Direct</option>
+                  <option value="friendly">Warm &amp; Friendly</option>
+                  <option value="concise">Ultra Concise</option>
+                  <option value="luxury">Luxury Concierge</option>
+                </select>
+              </div>
+
+              <div>
+                <label htmlFor="bot-ai-model" className="block text-xs font-medium text-[#4E5663] mb-1">
+                  Preferred Groq model
+                </label>
+                <select
+                  id="bot-ai-model"
+                  value={draft.aiModel ?? 'openai/gpt-oss-20b'}
+                  onChange={(e) => setDraft({ ...draft, aiModel: e.target.value })}
+                  className="w-full h-10 px-3 text-sm bg-white border border-[#D1D5DB] rounded-lg"
+                >
+                  {AI_MODELS.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label htmlFor="bot-theme" className="block text-xs font-medium text-[#4E5663] mb-1">
+                  Default theme &amp; position
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <select
+                    id="bot-theme"
+                    aria-label="Default widget theme"
+                    value={draft.theme ?? 'light'}
+                    onChange={(e) => setDraft({ ...draft, theme: e.target.value as WidgetTheme })}
+                    className="h-10 px-3 text-xs bg-white border border-[#D1D5DB] rounded-lg"
+                  >
+                    <option value="light">Light theme</option>
+                    <option value="dark">Dark theme</option>
+                  </select>
+                  <select
+                    aria-label="Default widget position"
+                    value={draft.position ?? 'bottom-right'}
+                    onChange={(e) => setDraft({ ...draft, position: e.target.value as WidgetPosition })}
+                    className="h-10 px-3 text-xs bg-white border border-[#D1D5DB] rounded-lg"
+                  >
+                    <option value="bottom-right">Bottom right</option>
+                    <option value="bottom-left">Bottom left</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label htmlFor="bot-temp" className="text-xs font-medium text-[#4E5663]">
+                    Response creativity (Temperature)
+                  </label>
+                  <span className="text-xs font-mono text-[#111318] tabular-nums">
+                    {(draft.temperature ?? 0.2).toFixed(1)}
+                  </span>
+                </div>
+                <input
+                  id="bot-temp"
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.1}
+                  value={draft.temperature ?? 0.2}
+                  onChange={(e) => setDraft({ ...draft, temperature: Number(e.target.value) })}
+                  className="w-full accent-[#111318] h-10"
                 />
               </div>
 
@@ -382,13 +602,28 @@ export const WebsiteBotView: React.FC<WebsiteBotViewProps> = ({
                 disabled={saving}
                 className="px-5 py-2 text-xs font-medium bg-[#111318] text-white rounded-lg hover:bg-[#262B35] disabled:opacity-50 cursor-pointer"
               >
-                {saving ? 'Saving...' : 'Save & sync bot'}
+                {saving ? 'Saving...' : 'Save & sync chatbot'}
               </button>
             </div>
           </div>
 
-          {/* Security Boundary Card */}
+          {/* Right Live Preview & Security Boundary Card */}
           <aside className="space-y-4">
+            <div className="bg-white border border-[#E4E7EB] rounded-xl p-4 space-y-3">
+              <div className="flex items-center justify-between px-1">
+                <span className="text-xs font-semibold text-[#111318]">Live preview</span>
+                <span className="text-[11px] text-[#6E7785] font-mono capitalize">
+                  {draft.theme ?? 'light'} · {draft.personality ?? 'professional'}
+                </span>
+              </div>
+              <iframe
+                title="Live Website AI Widget Preview"
+                src={`/widget/${encodeURIComponent(draft.widgetId)}?embed=1&theme=${draft.theme ?? 'light'}`}
+                sandbox="allow-scripts allow-same-origin allow-forms"
+                className="w-full h-[460px] rounded-xl border border-[#E4E7EB] bg-white"
+              />
+            </div>
+
             <div className="bg-white border border-[#E4E7EB] rounded-xl p-5 space-y-3">
               <div className="flex items-center gap-2 text-sm font-semibold text-[#111318]">
                 <ShieldCheck className="w-4 h-4 text-[#0F766E]" aria-hidden="true" />
@@ -414,18 +649,7 @@ export const WebsiteBotView: React.FC<WebsiteBotViewProps> = ({
                   <dt className="text-[#4E5663]">Revenue &amp; paid balances</dt>
                   <dd className="text-[#B91C1C] font-medium">Blocked</dd>
                 </div>
-                <div className="py-2 flex justify-between">
-                  <dt className="text-[#4E5663]">Admin mutation tools</dt>
-                  <dd className="text-[#B91C1C] font-medium">Blocked</dd>
-                </div>
               </dl>
-            </div>
-
-            <div className="bg-white border border-[#E4E7EB] rounded-xl p-5 space-y-2">
-              <div className="text-xs font-semibold text-[#111318]">Widget status</div>
-              <p className="text-xs text-[#6E7785] leading-relaxed">
-                Last synced {formatRelativeDate(bot.updatedAt)} · Connected host allowlist: {draft.allowedDomains.length} domains.
-              </p>
             </div>
           </aside>
         </div>
@@ -439,7 +663,7 @@ export const WebsiteBotView: React.FC<WebsiteBotViewProps> = ({
                 <div>
                   <h3 className="text-base font-semibold text-[#111318]">Production embed script</h3>
                   <p className="text-xs text-[#6E7785] mt-0.5">
-                    Paste before <code className="font-mono">&lt;/body&gt;</code> on your real estate website once <code className="font-mono">widget.estsetup.com</code> DNS is connected.
+                    Paste before <code className="font-mono">&lt;/body&gt;</code> on your real estate website.
                   </p>
                 </div>
                 <button
@@ -484,7 +708,7 @@ export const WebsiteBotView: React.FC<WebsiteBotViewProps> = ({
             </div>
             <iframe
               title="Live Website AI Widget Preview"
-              src={`/widget/${encodeURIComponent(draft.widgetId)}?embed=1`}
+              src={`/widget/${encodeURIComponent(draft.widgetId)}?embed=1&theme=${draft.theme ?? 'light'}`}
               sandbox="allow-scripts allow-same-origin allow-forms"
               className="w-full h-[520px] rounded-xl border border-[#E4E7EB] bg-white"
             />
@@ -494,12 +718,12 @@ export const WebsiteBotView: React.FC<WebsiteBotViewProps> = ({
 
       {tab === 'history' && (
         <section className="bg-white border border-[#E4E7EB] rounded-xl divide-y divide-[#F1F3F5]">
-          {visitorConversations.length === 0 ? (
+          {botConversations.length === 0 ? (
             <div className="p-12 text-center text-sm text-[#6E7785]">
-              No visitor conversations logged yet.
+              No visitor conversations logged yet for {draft.botName}.
             </div>
           ) : (
-            visitorConversations.map((conv) => (
+            botConversations.map((conv) => (
               <div key={conv.id} className="p-5 space-y-3">
                 <div className="flex items-center justify-between gap-4">
                   <div>

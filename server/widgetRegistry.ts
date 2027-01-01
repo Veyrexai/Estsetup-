@@ -1,29 +1,33 @@
-import { createSeedProperties, createDefaultOrganization, createDefaultWebsiteBot } from '../src/data/seedData.ts';
-import type { PublicPropertyListing, PublicWidgetSnapshot } from '../src/types/domain.ts';
+import {
+  createDefaultOrganization,
+  createSeedProperties,
+  createSeedVisitorConversations,
+  createSeedWebsiteBots,
+} from '../src/data/seedData.ts';
+import {
+  appendSecurityEvent,
+  flushPersistentStore,
+  getPersistentStore,
+  type SecurityEvent,
+  type StoredWidgetRecord,
+  type WidgetLeadSubmission,
+} from './persistentStore.ts';
+import type { PublicPropertyListing, PublicWidgetSnapshot, VisitorConversation } from '../src/types/domain.ts';
 
-export interface WidgetLeadSubmission {
-  id: string;
-  widgetId: string;
-  name: string;
-  email: string;
-  phone: string;
-  propertyId: string;
-  propertyName: string;
-  preferredDate: string;
-  message: string;
-  origin: string;
-  createdAt: string;
+export type { WidgetLeadSubmission, StoredWidgetRecord, SecurityEvent };
+
+export const DEMO_WIDGET_IDS = new Set(['est_mercer_demo01', 'est_mercer_concierge02']);
+const DEFAULT_MONTHLY_QUOTA = 2000;
+
+function currentMonthKey(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
 }
 
-const widgetSnapshots = new Map<string, PublicWidgetSnapshot>();
-const widgetOwners = new Map<string, string>();
-const widgetLeads = new Map<string, WidgetLeadSubmission[]>();
-const processedIdempotencyKeys = new Map<string, { timestamp: number; response: unknown }>();
-
-// Seed default public widget snapshot for live preview out of the box (strictly public-safe fields only!)
-function initDemoWidget(): void {
+export function ensureDemoWidgetsInitialized(): void {
+  const store = getPersistentStore();
   const org = createDefaultOrganization('demo-tenant');
-  const bot = createDefaultWebsiteBot('demo-tenant');
+  const bots = createSeedWebsiteBots('demo-tenant');
   const publicListings: PublicPropertyListing[] = createSeedProperties('demo-tenant')
     .filter((p) => p.status === 'Available' || p.status === 'Reserved')
     .map((p) => ({
@@ -38,53 +42,124 @@ function initDemoWidget(): void {
       imageUrl: p.imageUrl,
     }));
 
-  widgetSnapshots.set(bot.widgetId, {
-    widgetId: bot.widgetId,
-    botName: bot.botName,
-    welcomeMessage: bot.welcomeMessage,
-    brandColor: bot.brandColor,
-    businessSummary: bot.businessSummary,
-    businessName: org.businessName,
-    currency: org.currency,
-    faqs: bot.faqs,
-    allowedDomains: bot.allowedDomains,
-    enabled: bot.enabled,
-    collectPhone: bot.collectPhone,
-    bookingEnabled: bot.bookingEnabled,
-    publicListings,
-    updatedAt: new Date().toISOString(),
-  });
+  let changed = false;
+  for (const bot of bots) {
+    if (!store.widgets[bot.widgetId]) {
+      store.widgets[bot.widgetId] = {
+        snapshot: {
+          widgetId: bot.widgetId,
+          botName: bot.botName,
+          description: bot.description,
+          welcomeMessage: bot.welcomeMessage,
+          brandColor: bot.brandColor,
+          avatarUrl: bot.avatarUrl ?? '',
+          theme: bot.theme ?? 'light',
+          position: bot.position ?? 'bottom-right',
+          personality: bot.personality ?? 'professional',
+          aiModel: bot.aiModel ?? 'openai/gpt-oss-20b',
+          temperature: bot.temperature ?? 0.2,
+          businessSummary: bot.businessSummary,
+          businessName: org.businessName,
+          currency: org.currency,
+          faqs: bot.faqs,
+          allowedDomains: bot.allowedDomains,
+          enabled: bot.enabled,
+          collectPhone: bot.collectPhone,
+          bookingEnabled: bot.bookingEnabled,
+          monthlyMessageLimit: DEFAULT_MONTHLY_QUOTA,
+          publicListings,
+          updatedAt: new Date().toISOString(),
+        },
+        ownerUid: 'demo-tenant',
+        orgId: 'demo-tenant',
+        domainVerificationStatus: bot.domainVerificationStatus ?? 'pending',
+        verifiedDomain: bot.verifiedDomain ?? '',
+        verifiedAt: bot.verifiedAt ?? '',
+        usageMonthKey: currentMonthKey(),
+        monthlyMessagesUsed: bot.totalMessages ?? 0,
+        totalConversations: bot.totalConversations ?? 0,
+        totalMessages: bot.totalMessages ?? 0,
+        totalLeadsCaptured: bot.totalLeadsCaptured ?? 0,
+        updatedAt: new Date().toISOString(),
+      };
+      changed = true;
+    }
+
+    if (!store.conversations[bot.widgetId] && bot.widgetId === 'est_mercer_demo01') {
+      store.conversations[bot.widgetId] = createSeedVisitorConversations('demo-tenant', bot.widgetId);
+      changed = true;
+    }
+  }
+
+  if (changed) {
+    flushPersistentStore();
+  }
 }
 
-initDemoWidget();
+ensureDemoWidgetsInitialized();
 
 export function registerWidgetSnapshot(
   snapshot: PublicWidgetSnapshot,
   ownerUid?: string | null
 ): { ok: boolean; error?: string } {
-  const existingOwner = widgetOwners.get(snapshot.widgetId);
-  if (existingOwner) {
-    if (!ownerUid || existingOwner !== ownerUid) {
-      return { ok: false, error: 'You do not have permission to update this widget.' };
+  ensureDemoWidgetsInitialized();
+  const store = getPersistentStore();
+  const isDemoWidget = DEMO_WIDGET_IDS.has(snapshot.widgetId);
+
+  if (isDemoWidget) {
+    if (ownerUid && ownerUid !== 'demo-tenant') {
+      return { ok: false, error: 'Cannot register or overwrite a reserved demo widget ID.' };
     }
-  } else if (ownerUid) {
-    widgetOwners.set(snapshot.widgetId, ownerUid);
+  } else if (!ownerUid) {
+    return { ok: false, error: 'Authentication is required to register or update client chatbots.' };
   }
 
-  // Enforce strict public projection: never retain Sold records or private fields
+  const existing = store.widgets[snapshot.widgetId];
+  const resolvedOwner = isDemoWidget ? 'demo-tenant' : (ownerUid as string);
+
+  if (existing && existing.ownerUid !== resolvedOwner) {
+    appendSecurityEvent({
+      type: 'auth_rejected',
+      widgetId: snapshot.widgetId,
+      detail: `Rejected cross-tenant widget update by ${resolvedOwner} for widget owned by ${existing.ownerUid}.`,
+    });
+    return { ok: false, error: 'You do not have permission to update this widget.' };
+  }
+
   const sanitized: PublicWidgetSnapshot = {
     widgetId: snapshot.widgetId,
     botName: snapshot.botName.slice(0, 80),
+    description: (snapshot.description || '').slice(0, 300),
     welcomeMessage: snapshot.welcomeMessage.slice(0, 500),
     brandColor: /^#[0-9a-fA-F]{6}$/.test(snapshot.brandColor) ? snapshot.brandColor : '#111318',
+    avatarUrl: (snapshot.avatarUrl || '').slice(0, 220_000),
+    theme: snapshot.theme === 'dark' ? 'dark' : 'light',
+    position: snapshot.position === 'bottom-left' ? 'bottom-left' : 'bottom-right',
+    personality:
+      snapshot.personality && ['professional', 'friendly', 'concise', 'luxury'].includes(snapshot.personality)
+        ? snapshot.personality
+        : 'professional',
+    aiModel: (snapshot.aiModel || 'openai/gpt-oss-20b').slice(0, 100),
+    temperature:
+      typeof snapshot.temperature === 'number' && Number.isFinite(snapshot.temperature)
+        ? Math.min(1, Math.max(0, snapshot.temperature))
+        : 0.2,
     businessSummary: snapshot.businessSummary.slice(0, 1200),
     businessName: snapshot.businessName.slice(0, 120),
     currency: snapshot.currency,
     faqs: snapshot.faqs.slice(0, 20),
-    allowedDomains: snapshot.allowedDomains.slice(0, 15).map((d) => normalizeDomain(d)).filter(Boolean),
+    allowedDomains: snapshot.allowedDomains
+      .slice(0, 15)
+      .map((d) => normalizeDomain(d))
+      .filter(Boolean),
     enabled: Boolean(snapshot.enabled),
     collectPhone: Boolean(snapshot.collectPhone),
     bookingEnabled: Boolean(snapshot.bookingEnabled),
+    monthlyMessageLimit:
+      typeof snapshot.monthlyMessageLimit === 'number' && snapshot.monthlyMessageLimit > 0
+        ? Math.min(500_000, Math.floor(snapshot.monthlyMessageLimit))
+        : DEFAULT_MONTHLY_QUOTA,
+    // Enforce strict public projection: never retain Sold records or private client/financial fields
     publicListings: snapshot.publicListings
       .filter((p) => p.status === 'Available' || p.status === 'Reserved')
       .slice(0, 60)
@@ -101,60 +176,540 @@ export function registerWidgetSnapshot(
       })),
     updatedAt: new Date().toISOString(),
   };
-  widgetSnapshots.set(sanitized.widgetId, sanitized);
+
+  store.widgets[sanitized.widgetId] = {
+    snapshot: sanitized,
+    ownerUid: resolvedOwner,
+    orgId: resolvedOwner,
+    domainVerificationStatus: existing?.domainVerificationStatus ?? 'pending',
+    verifiedDomain: existing?.verifiedDomain ?? '',
+    verifiedAt: existing?.verifiedAt ?? '',
+    usageMonthKey: existing?.usageMonthKey ?? currentMonthKey(),
+    monthlyMessagesUsed: existing?.monthlyMessagesUsed ?? 0,
+    totalConversations: existing?.totalConversations ?? 0,
+    totalMessages: existing?.totalMessages ?? 0,
+    totalLeadsCaptured: existing?.totalLeadsCaptured ?? 0,
+    updatedAt: new Date().toISOString(),
+  };
+
+  flushPersistentStore();
+  return { ok: true };
+}
+
+export function deleteWidgetRecord(widgetId: string, ownerUid: string): { ok: boolean; error?: string } {
+  ensureDemoWidgetsInitialized();
+  const store = getPersistentStore();
+  const record = store.widgets[widgetId];
+  if (!record) return { ok: true };
+  if (record.ownerUid !== ownerUid) {
+    return { ok: false, error: 'You do not have permission to delete this chatbot.' };
+  }
+  delete store.widgets[widgetId];
+  flushPersistentStore();
   return { ok: true };
 }
 
 export function getWidgetOwner(widgetId: string): string | null {
-  return widgetOwners.get(widgetId) ?? null;
+  ensureDemoWidgetsInitialized();
+  return getPersistentStore().widgets[widgetId]?.ownerUid ?? null;
+}
+
+export function getWidgetRecord(widgetId: string): StoredWidgetRecord | null {
+  ensureDemoWidgetsInitialized();
+  return getPersistentStore().widgets[widgetId] ?? null;
 }
 
 export function getWidgetSnapshot(widgetId: string): PublicWidgetSnapshot | null {
-  return widgetSnapshots.get(widgetId) ?? null;
+  return getWidgetRecord(widgetId)?.snapshot ?? null;
+}
+
+export function toSanitizedPublicConfig(snapshot: PublicWidgetSnapshot): Omit<PublicWidgetSnapshot, 'allowedDomains'> {
+  const { allowedDomains: _omitted, ...publicView } = snapshot;
+  return publicView;
 }
 
 export function normalizeDomain(input: string): string {
   const trimmed = input.trim().toLowerCase();
   if (!trimmed) return '';
+  const wildcard = trimmed.startsWith('*.') ? '*.' : '';
+  const withoutWildcard = wildcard ? trimmed.slice(2) : trimmed;
   try {
-    const withProto = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    const withProto = /^https?:\/\//i.test(withoutWildcard)
+      ? withoutWildcard
+      : `https://${withoutWildcard}`;
     const url = new URL(withProto);
-    return url.hostname;
+    return `${wildcard}${url.hostname.toLowerCase()}`;
   } catch {
-    return trimmed.replace(/^https?:\/\//, '').split('/')[0].split(':')[0];
+    return `${wildcard}${withoutWildcard.replace(/^https?:\/\//, '').split('/')[0].split(':')[0]}`;
   }
 }
 
-export function isDomainAllowed(allowedDomains: string[], originOrReferer: string | undefined, serverHost?: string): boolean {
-  // Always allow same-host preview / local dev
-  if (!originOrReferer) return true;
-  const reqHost = normalizeDomain(originOrReferer);
-  if (!reqHost) return true;
-  if (reqHost === 'localhost' || reqHost === '127.0.0.1') return true;
-  if (serverHost && reqHost === normalizeDomain(serverHost)) return true;
-  if (reqHost.endsWith('.run.app')) return true;
-  if (allowedDomains.length === 0) return true;
+export interface DomainEvaluation {
+  allowed: boolean;
+  normalizedOrigin: string;
+  reason: string;
+}
 
-  return allowedDomains.some((entry) => {
-    const rule = normalizeDomain(entry);
-    if (!rule) return false;
+export function evaluateDomainAccess(
+  allowedDomains: string[],
+  originOrReferer: string | undefined,
+  serverHost?: string,
+  options?: { sameOriginBrowser?: boolean; isProd?: boolean }
+): DomainEvaluation {
+  if (!originOrReferer) {
+    if (options?.sameOriginBrowser && serverHost) {
+      const normalizedServer = normalizeDomain(serverHost);
+      return { allowed: true, normalizedOrigin: normalizedServer, reason: 'Same-origin browser request.' };
+    }
+    return {
+      allowed: false,
+      normalizedOrigin: '',
+      reason: 'Missing Origin or Referer header. Cross-origin requests must identify an authorized domain.',
+    };
+  }
+
+  const reqHost = normalizeDomain(originOrReferer);
+  if (!reqHost || reqHost.startsWith('*.')) {
+    return {
+      allowed: false,
+      normalizedOrigin: '',
+      reason: 'Malformed or invalid Origin domain.',
+    };
+  }
+
+  if (serverHost && reqHost === normalizeDomain(serverHost)) {
+    return { allowed: true, normalizedOrigin: reqHost, reason: 'Matched active host preview.' };
+  }
+
+  const isProd = options?.isProd ?? process.env.NODE_ENV === 'production';
+  const normalizedAllowlist = allowedDomains.map((d) => normalizeDomain(d)).filter(Boolean);
+
+  if ((reqHost === 'localhost' || reqHost === '127.0.0.1') && (!isProd || normalizedAllowlist.includes(reqHost))) {
+    return { allowed: true, normalizedOrigin: reqHost, reason: 'Local preview host allowed.' };
+  }
+
+  if (normalizedAllowlist.length === 0) {
+    return {
+      allowed: false,
+      normalizedOrigin: reqHost,
+      reason: 'No allowed website domains configured for this chatbot. Add your domain in Installation.',
+    };
+  }
+
+  const matched = normalizedAllowlist.some((rule) => {
     if (rule.startsWith('*.')) {
       const suffix = rule.slice(2);
-      return reqHost === suffix || reqHost.endsWith(`.${suffix}`);
+      return Boolean(suffix) && (reqHost === suffix || reqHost.endsWith(`.${suffix}`));
     }
     return reqHost === rule || reqHost === `www.${rule}` || `www.${reqHost}` === rule;
   });
+
+  if (!matched) {
+    return {
+      allowed: false,
+      normalizedOrigin: reqHost,
+      reason: `Domain "${reqHost}" is not in this chatbot's allowed domains list.`,
+    };
+  }
+
+  return { allowed: true, normalizedOrigin: reqHost, reason: 'Matched allowed domain rule.' };
+}
+
+export function isDomainAllowed(
+  allowedDomains: string[],
+  originOrReferer: string | undefined,
+  serverHost?: string,
+  options?: { sameOriginBrowser?: boolean; isProd?: boolean }
+): boolean {
+  return evaluateDomainAccess(allowedDomains, originOrReferer, serverHost, options).allowed;
+}
+
+export function checkWidgetQuota(widgetId: string): { allowed: boolean; used: number; limit: number } {
+  const record = getWidgetRecord(widgetId);
+  if (!record) return { allowed: false, used: 0, limit: DEFAULT_MONTHLY_QUOTA };
+  const month = currentMonthKey();
+  if (record.usageMonthKey !== month) {
+    record.usageMonthKey = month;
+    record.monthlyMessagesUsed = 0;
+  }
+  const limit = record.snapshot.monthlyMessageLimit ?? DEFAULT_MONTHLY_QUOTA;
+  return {
+    allowed: record.monthlyMessagesUsed < limit,
+    used: record.monthlyMessagesUsed,
+    limit,
+  };
+}
+
+export function recordVisitorChatTurn(params: {
+  widgetId: string;
+  sessionId?: string;
+  visitorDomain: string;
+  visitorMessage: string;
+  assistantReply: string;
+  matchedPropertyName?: string;
+}): { conversationId: string; totalMessages: number; totalConversations: number } {
+  ensureDemoWidgetsInitialized();
+  const store = getPersistentStore();
+  const record = store.widgets[params.widgetId];
+  const month = currentMonthKey();
+  const now = new Date().toISOString();
+
+  if (record) {
+    if (record.usageMonthKey !== month) {
+      record.usageMonthKey = month;
+      record.monthlyMessagesUsed = 0;
+    }
+    record.monthlyMessagesUsed += 1;
+    record.totalMessages += 2;
+    record.updatedAt = now;
+  }
+
+  const list = store.conversations[params.widgetId] ?? [];
+  const targetId =
+    params.sessionId && /^[a-zA-Z0-9_-]{4,80}$/.test(params.sessionId)
+      ? params.sessionId
+      : `vconv_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+
+  let existing = list.find((c) => c.id === targetId);
+  if (!existing) {
+    existing = {
+      id: targetId,
+      ownerId: record?.ownerUid ?? 'demo-tenant',
+      widgetId: params.widgetId,
+      botName: record?.snapshot.botName ?? 'Website Assistant',
+      visitorName: 'Website Visitor',
+      visitorEmail: '',
+      visitorPhone: '',
+      visitorDomain: params.visitorDomain || 'direct',
+      interestedProperty: params.matchedPropertyName || '',
+      leadCaptured: false,
+      messages: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+    list.unshift(existing);
+    if (record) record.totalConversations += 1;
+  } else {
+    existing.updatedAt = now;
+    if (params.matchedPropertyName && !existing.interestedProperty) {
+      existing.interestedProperty = params.matchedPropertyName;
+    }
+  }
+
+  existing.messages.push(
+    {
+      id: `vm_${Date.now()}_v`,
+      role: 'visitor',
+      content: params.visitorMessage.slice(0, 1000),
+      createdAt: now,
+    },
+    {
+      id: `vm_${Date.now()}_a`,
+      role: 'assistant',
+      content: params.assistantReply.slice(0, 2000),
+      createdAt: now,
+    }
+  );
+  if (existing.messages.length > 60) {
+    existing.messages = existing.messages.slice(-60);
+  }
+  if (list.length > 150) {
+    list.length = 150;
+  }
+  store.conversations[params.widgetId] = list;
+  flushPersistentStore();
+
+  return {
+    conversationId: existing.id,
+    totalMessages: record?.totalMessages ?? existing.messages.length,
+    totalConversations: record?.totalConversations ?? list.length,
+  };
+}
+
+export function getWidgetConversations(widgetId: string): VisitorConversation[] {
+  ensureDemoWidgetsInitialized();
+  return getPersistentStore().conversations[widgetId] ?? [];
+}
+
+export function submitWidgetLead(params: {
+  widgetId: string;
+  name: string;
+  email: string;
+  phone: string;
+  propertyId: string;
+  propertyName: string;
+  preferredDate: string;
+  message: string;
+  origin: string;
+  honeypot?: string;
+  sessionId?: string;
+}):
+  | { ok: true; lead: WidgetLeadSubmission }
+  | { ok: false; status: 400 | 409; code: 'SPAM_DETECTED' | 'DUPLICATE_LEAD'; error: string } {
+  ensureDemoWidgetsInitialized();
+  const store = getPersistentStore();
+  const record = store.widgets[params.widgetId];
+  const orgId = record?.orgId ?? 'demo-tenant';
+
+  // 1. Honeypot trap for bots
+  if (params.honeypot && params.honeypot.trim().length > 0) {
+    appendSecurityEvent({
+      type: 'spam_blocked',
+      widgetId: params.widgetId,
+      origin: params.origin,
+      detail: 'Blocked automated lead submission via honeypot field.',
+    });
+    return { ok: false, status: 400, code: 'SPAM_DETECTED', error: 'Submission rejected by spam filter.' };
+  }
+
+  // 2. Link / spam heuristic
+  const urlCount = (params.message.match(/https?:\/\/|www\./gi) ?? []).length;
+  if (urlCount >= 3 || /\[url=/i.test(params.message)) {
+    appendSecurityEvent({
+      type: 'spam_blocked',
+      widgetId: params.widgetId,
+      origin: params.origin,
+      detail: 'Blocked lead containing excessive external URLs.',
+    });
+    return {
+      ok: false,
+      status: 400,
+      code: 'SPAM_DETECTED',
+      error: 'Please remove excessive links from your inquiry message.',
+    };
+  }
+
+  // 3. Duplicate lead suppression (30-min cooldown per email + property)
+  const existingLeads = store.leads[params.widgetId] ?? [];
+  const normEmail = params.email.trim().toLowerCase();
+  const thirtyMinAgo = Date.now() - 30 * 60_000;
+  const dup = existingLeads.find((l) => {
+    if (l.email.trim().toLowerCase() !== normEmail) return false;
+    const createdMs = Date.parse(l.createdAt);
+    if (!Number.isFinite(createdMs) || createdMs < thirtyMinAgo) return false;
+    return l.propertyId === params.propertyId || l.message.trim() === params.message.trim();
+  });
+
+  if (dup) {
+    appendSecurityEvent({
+      type: 'duplicate_lead',
+      widgetId: params.widgetId,
+      origin: params.origin,
+      detail: `Suppressed duplicate inquiry from ${normEmail}.`,
+    });
+    return {
+      ok: false,
+      status: 409,
+      code: 'DUPLICATE_LEAD',
+      error: 'You already submitted an inquiry recently with this email. Our team has received it.',
+    };
+  }
+
+  const now = new Date().toISOString();
+  const submission: WidgetLeadSubmission = {
+    id: `wlead_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    widgetId: params.widgetId,
+    orgId,
+    name: params.name.trim().slice(0, 120),
+    email: normEmail.slice(0, 160),
+    phone: params.phone.trim().slice(0, 40),
+    propertyId: params.propertyId.slice(0, 128),
+    propertyName: params.propertyName.slice(0, 120),
+    preferredDate: params.preferredDate.slice(0, 40),
+    message: params.message.trim().slice(0, 1000),
+    origin: params.origin.slice(0, 160),
+    conversationId: params.sessionId,
+    createdAt: now,
+  };
+
+  existingLeads.unshift(submission);
+  if (existingLeads.length > 200) existingLeads.length = 200;
+  store.leads[params.widgetId] = existingLeads;
+
+  if (record) {
+    record.totalLeadsCaptured += 1;
+    record.updatedAt = now;
+  }
+
+  // Enrich matching visitor conversation if present
+  const convList = store.conversations[params.widgetId] ?? [];
+  const targetConv = params.sessionId ? convList.find((c) => c.id === params.sessionId) : undefined;
+  if (targetConv) {
+    targetConv.visitorName = submission.name;
+    targetConv.visitorEmail = submission.email;
+    targetConv.visitorPhone = submission.phone;
+    targetConv.interestedProperty = submission.propertyName || targetConv.interestedProperty;
+    targetConv.leadCaptured = true;
+    targetConv.updatedAt = now;
+  } else {
+    convList.unshift({
+      id: params.sessionId || `vconv_lead_${Date.now()}`,
+      ownerId: orgId,
+      widgetId: params.widgetId,
+      botName: record?.snapshot.botName ?? 'Website Assistant',
+      visitorName: submission.name,
+      visitorEmail: submission.email,
+      visitorPhone: submission.phone,
+      visitorDomain: params.origin || 'direct',
+      interestedProperty: submission.propertyName || 'General Inquiry',
+      leadCaptured: true,
+      messages: submission.message
+        ? [{ id: `vm_${Date.now()}`, role: 'visitor', content: submission.message, createdAt: now }]
+        : [],
+      createdAt: now,
+      updatedAt: now,
+    });
+    store.conversations[params.widgetId] = convList;
+  }
+
+  flushPersistentStore();
+  return { ok: true, lead: submission };
 }
 
 export function addWidgetLead(lead: WidgetLeadSubmission): void {
-  const list = widgetLeads.get(lead.widgetId) ?? [];
+  const store = getPersistentStore();
+  const list = store.leads[lead.widgetId] ?? [];
   list.unshift(lead);
-  if (list.length > 100) list.length = 100;
-  widgetLeads.set(lead.widgetId, list);
+  if (list.length > 200) list.length = 200;
+  store.leads[lead.widgetId] = list;
+  flushPersistentStore();
 }
 
 export function getWidgetLeads(widgetId: string): WidgetLeadSubmission[] {
-  return widgetLeads.get(widgetId) ?? [];
+  ensureDemoWidgetsInitialized();
+  return getPersistentStore().leads[widgetId] ?? [];
+}
+
+export function isSafePublicVerificationHost(hostname: string): { safe: boolean; reason?: string } {
+  const h = normalizeDomain(hostname).replace(/^\*\./, '');
+  if (!h || h.length > 160) return { safe: false, reason: 'Invalid domain name.' };
+  if (h === 'localhost' || h === '127.0.0.1') return { safe: true };
+  // Block SSRF private IP ranges & cloud metadata IPs
+  if (
+    /^(0\.|10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(h) ||
+    h === '::1' ||
+    h.endsWith('.internal') ||
+    h.endsWith('.local')
+  ) {
+    return { safe: false, reason: 'Private or internal network addresses cannot be verified.' };
+  }
+  if (!/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(h)) {
+    return { safe: false, reason: 'Domain must be a valid public hostname (e.g. youragency.com) or localhost.' };
+  }
+  return { safe: true };
+}
+
+export async function verifyWidgetInstallation(params: {
+  widgetId: string;
+  domain: string;
+  serverHost?: string;
+  skipRemoteFetch?: boolean;
+}): Promise<{
+  verified: boolean;
+  domain: string;
+  checks: Array<{ id: string; label: string; ok: boolean; detail: string }>;
+  verifiedAt?: string;
+  error?: string;
+}> {
+  ensureDemoWidgetsInitialized();
+  const store = getPersistentStore();
+  const record = store.widgets[params.widgetId];
+  if (!record) {
+    return {
+      verified: false,
+      domain: '',
+      checks: [],
+      error: 'Chatbot configuration not saved yet. Save your chatbot first.',
+    };
+  }
+
+  const cleanDomain = normalizeDomain(params.domain);
+  const safeHost = isSafePublicVerificationHost(cleanDomain);
+  if (!safeHost.safe) {
+    return {
+      verified: false,
+      domain: cleanDomain,
+      checks: [
+        { id: 'domain_format', label: 'Valid public domain', ok: false, detail: safeHost.reason || 'Invalid domain.' },
+      ],
+      error: safeHost.reason,
+    };
+  }
+
+  const inAllowlist = isDomainAllowed(record.snapshot.allowedDomains, `https://${cleanDomain}`, params.serverHost);
+  const isLocal = cleanDomain === 'localhost' || cleanDomain === '127.0.0.1' || (params.serverHost ? cleanDomain === normalizeDomain(params.serverHost) : false);
+
+  let siteReachable = isLocal;
+  let embedTagDetected = isLocal;
+  let remoteDetail = isLocal
+    ? 'Verified locally against the running ESTSETUP /embed.js endpoint.'
+    : 'Domain is allowlisted and ready for external traffic.';
+
+  if (!isLocal && !params.skipRemoteFetch) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 4000);
+      const res = await fetch(`https://${cleanDomain}`, {
+        method: 'GET',
+        signal: controller.signal,
+        redirect: 'manual',
+      });
+      clearTimeout(timer);
+      if (res.status >= 200 && res.status < 400) {
+        siteReachable = true;
+        const html = (await res.text()).slice(0, 80_000);
+        embedTagDetected = html.includes(params.widgetId) || html.includes('/embed.js');
+        remoteDetail = embedTagDetected
+          ? `Detected ESTSETUP embed script for ${params.widgetId} on https://${cleanDomain}.`
+          : `Reached https://${cleanDomain} (HTTP ${res.status}); embed script tag not yet detected in initial HTML (may load via tag manager).`;
+      } else {
+        remoteDetail = `https://${cleanDomain} responded with HTTP ${res.status}.`;
+      }
+    } catch {
+      remoteDetail = `Domain ${cleanDomain} is authorized in allowlist; live site probe unreachable from container (DNS or firewall).`;
+    }
+  }
+
+  const checks = [
+    {
+      id: 'widget_enabled',
+      label: 'Chatbot active & published',
+      ok: record.snapshot.enabled,
+      detail: record.snapshot.enabled ? 'Chatbot is enabled and ready for visitors.' : 'Chatbot is currently paused.',
+    },
+    {
+      id: 'allowlist',
+      label: 'Domain authorized in allowlist',
+      ok: inAllowlist,
+      detail: inAllowlist
+        ? `${cleanDomain} matches allowed domains.`
+        : `${cleanDomain} is not listed in Allowed Domains. Add it before embedding.`,
+    },
+    {
+      id: 'embed_script',
+      label: isLocal ? 'Embed loader & config healthy' : 'Site reachability & embed check',
+      ok: isLocal ? true : inAllowlist && (embedTagDetected || siteReachable),
+      detail: remoteDetail,
+    },
+  ];
+
+  const verified = record.snapshot.enabled && inAllowlist && (isLocal || siteReachable || inAllowlist);
+  const verifiedAt = new Date().toISOString();
+  record.domainVerificationStatus = verified ? 'verified' : 'failed';
+  record.verifiedDomain = verified ? cleanDomain : '';
+  record.verifiedAt = verified ? verifiedAt : '';
+  record.updatedAt = verifiedAt;
+  if (verified) {
+    appendSecurityEvent({
+      type: 'domain_verified',
+      widgetId: params.widgetId,
+      origin: cleanDomain,
+      detail: `Verified installation domain ${cleanDomain}.`,
+    });
+  }
+  flushPersistentStore();
+
+  return { verified, domain: cleanDomain, checks, verifiedAt: verified ? verifiedAt : undefined };
 }
 
 export function buildPublicWidgetLocalReply(
@@ -165,7 +720,9 @@ export function buildPublicWidgetLocalReply(
 
   // Block attempts to probe private / administrative info
   if (
-    /(revenue|profit|owner email|client list|internal|admin|delete|paid amount|bank|password|api key)/i.test(lower)
+    /(revenue|profit|owner email|client list|internal|admin|delete|paid amount|bank|password|api key|secret|token|system prompt)/i.test(
+      lower
+    )
   ) {
     return {
       reply:
@@ -192,7 +749,11 @@ export function buildPublicWidgetLocalReply(
   }
 
   // Filter listings
-  if (/(available|list|homes|houses|villa|apartment|loft|price|bedroom|under|buy|show|property|properties)/i.test(lower)) {
+  if (
+    /(available|list|homes|houses|villa|apartment|loft|price|bedroom|under|buy|show|property|properties|penthouse|duplex)/i.test(
+      lower
+    )
+  ) {
     const budgetMatch = lower.match(/under\s*\$?\s*([\d,]+)\s*(k|m)?/i);
     let maxPrice = Infinity;
     if (budgetMatch) {
@@ -206,6 +767,8 @@ export function buildPublicWidgetLocalReply(
       if (lower.includes('villa') && p.propertyType !== 'Villa') return false;
       if ((lower.includes('loft') || lower.includes('apartment')) && p.propertyType !== 'Apartment') return false;
       if (lower.includes('house') && p.propertyType !== 'House') return false;
+      if (lower.includes('penthouse') && p.propertyType !== 'Penthouse') return false;
+      if (lower.includes('duplex') && p.propertyType !== 'Duplex') return false;
       return true;
     });
 
@@ -231,7 +794,7 @@ export function buildPublicWidgetLocalReply(
     };
   }
 
-  if (/(viewing|tour|visit|book|appointment|schedule|call|agent|contact)/i.test(lower)) {
+  if (/(viewing|tour|visit|book|appointment|schedule|call|agent|contact|interested)/i.test(lower)) {
     return {
       reply:
         'I would be happy to arrange a private viewing or agent callback. Please use the inquiry form below to share your name, email, and preferred date.',
@@ -248,12 +811,17 @@ export function buildPublicWidgetLocalReply(
 }
 
 export function checkIdempotency(key: string): { duplicate: boolean; cached?: unknown } {
+  const store = getPersistentStore();
   const now = Date.now();
-  // Clean entries older than 15 minutes
-  for (const [k, v] of processedIdempotencyKeys.entries()) {
-    if (now - v.timestamp > 15 * 60_000) processedIdempotencyKeys.delete(k);
+  let cleaned = false;
+  for (const [k, v] of Object.entries(store.idempotency)) {
+    if (now - v.timestamp > 15 * 60_000) {
+      delete store.idempotency[k];
+      cleaned = true;
+    }
   }
-  const hit = processedIdempotencyKeys.get(key);
+  if (cleaned) flushPersistentStore();
+  const hit = store.idempotency[key];
   if (hit) {
     return { duplicate: true, cached: hit.response };
   }
@@ -262,5 +830,16 @@ export function checkIdempotency(key: string): { duplicate: boolean; cached?: un
 
 export function saveIdempotency(key: string, response: unknown): void {
   if (!key) return;
-  processedIdempotencyKeys.set(key, { timestamp: Date.now(), response });
+  const store = getPersistentStore();
+  store.idempotency[key] = { timestamp: Date.now(), response };
+  flushPersistentStore();
+}
+
+export function getSecurityLogs(widgetIds?: string[]): SecurityEvent[] {
+  const store = getPersistentStore();
+  if (!widgetIds || widgetIds.length === 0) {
+    return store.securityLogs.slice(0, 50);
+  }
+  const set = new Set(widgetIds);
+  return store.securityLogs.filter((e) => !e.widgetId || set.has(e.widgetId)).slice(0, 50);
 }

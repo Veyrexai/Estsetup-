@@ -14,17 +14,27 @@ import {
   runPublicWidgetAiWithFallback,
 } from './server/aiProvider.ts';
 import {
-  addWidgetLead,
   buildPublicWidgetLocalReply,
   checkIdempotency,
+  checkWidgetQuota,
+  deleteWidgetRecord,
+  DEMO_WIDGET_IDS,
+  evaluateDomainAccess,
+  getSecurityLogs,
+  getWidgetConversations,
   getWidgetLeads,
   getWidgetOwner,
+  getWidgetRecord,
   getWidgetSnapshot,
-  isDomainAllowed,
   normalizeDomain,
+  recordVisitorChatTurn,
   registerWidgetSnapshot,
   saveIdempotency,
+  submitWidgetLead,
+  toSanitizedPublicConfig,
+  verifyWidgetInstallation,
 } from './server/widgetRegistry.ts';
+import { appendSecurityEvent } from './server/persistentStore.ts';
 import type { FinancialTransaction, Lead, Property, PublicWidgetSnapshot } from './src/types/domain.ts';
 
 dotenv.config();
@@ -138,6 +148,24 @@ async function verifyBearerToken(req: express.Request): Promise<{ uid: string; e
   };
 }
 
+function getRequestOriginAndHost(req: express.Request) {
+  const originHeader = (req.headers.origin || req.headers.referer || '').toString();
+  const serverHost = (req.headers['x-forwarded-host'] || req.headers.host || '').toString().split(',')[0].trim();
+  const secFetchSite = (req.headers['sec-fetch-site'] || '').toString().toLowerCase();
+  const sameOriginBrowser = secFetchSite === 'same-origin' || secFetchSite === 'same-site';
+  return { originHeader, serverHost, sameOriginBrowser };
+}
+
+function setApprovedCorsOrigin(res: express.Response, originHeader: string) {
+  if (!originHeader) return;
+  try {
+    res.setHeader('Access-Control-Allow-Origin', new URL(originHeader).origin);
+    res.setHeader('Vary', 'Origin');
+  } catch {
+    // Ignore malformed origin header
+  }
+}
+
 // Validation schemas
 const PropertySchema = z.object({
   id: z.string().max(128),
@@ -207,6 +235,8 @@ const ChatRequestSchema = z.object({
   message: z.string().trim().min(1).max(2000),
   idempotencyKey: z.string().max(128).optional(),
   currency: z.enum(['USD', 'EUR', 'GBP', 'AED', 'CAD']).default('USD'),
+  preferredModel: z.string().max(100).optional(),
+  temperature: z.number().min(0).max(1).optional(),
   history: z
     .array(z.object({ role: z.enum(['user', 'assistant']), content: z.string().max(2000) }))
     .max(12)
@@ -219,8 +249,15 @@ const ChatRequestSchema = z.object({
 const WidgetRegisterSchema = z.object({
   widgetId: z.string().regex(/^[a-zA-Z0-9_-]{6,64}$/),
   botName: z.string().trim().min(1).max(80),
+  description: z.string().max(300).default(''),
   welcomeMessage: z.string().trim().min(1).max(500),
   brandColor: z.string().regex(/^#[0-9a-fA-F]{6}$/),
+  avatarUrl: z.string().max(220_000).default(''),
+  theme: z.enum(['light', 'dark']).default('light'),
+  position: z.enum(['bottom-right', 'bottom-left']).default('bottom-right'),
+  personality: z.enum(['professional', 'friendly', 'concise', 'luxury']).default('professional'),
+  aiModel: z.string().max(100).default('openai/gpt-oss-20b'),
+  temperature: z.number().min(0).max(1).default(0.2),
   businessSummary: z.string().max(1200).default(''),
   businessName: z.string().trim().min(1).max(120),
   currency: z.enum(['USD', 'EUR', 'GBP', 'AED', 'CAD']).default('USD'),
@@ -232,6 +269,7 @@ const WidgetRegisterSchema = z.object({
   enabled: z.boolean().default(true),
   collectPhone: z.boolean().default(true),
   bookingEnabled: z.boolean().default(true),
+  monthlyMessageLimit: z.number().int().positive().max(500_000).optional(),
   publicListings: z
     .array(
       z.object({
@@ -254,6 +292,8 @@ const WidgetRegisterSchema = z.object({
 
 const WidgetChatSchema = z.object({
   message: z.string().trim().min(1).max(1000),
+  sessionId: z.string().max(80).optional(),
+  visitorDomain: z.string().max(160).optional(),
   history: z
     .array(z.object({ role: z.enum(['user', 'assistant']), content: z.string().max(1000) }))
     .max(8)
@@ -268,6 +308,12 @@ const WidgetLeadSchema = z.object({
   propertyName: z.string().max(120).default(''),
   preferredDate: z.string().max(40).default(''),
   message: z.string().max(1000).default(''),
+  website: z.string().max(200).optional(),
+  sessionId: z.string().max(80).optional(),
+});
+
+const VerifyDomainSchema = z.object({
+  domain: z.string().trim().min(1).max(160),
 });
 
 const PricingUpdateSchema = z.object({
@@ -398,6 +444,8 @@ app.post('/api/ai/chat', async (req, res) => {
       leads: parsed.data.leads as Lead[],
       transactions: parsed.data.transactions as FinancialTransaction[],
       currency: parsed.data.currency,
+      preferredModel: parsed.data.preferredModel,
+      temperature: parsed.data.temperature,
     });
 
     const payload = { configured: true, ...result };
@@ -458,6 +506,11 @@ app.post('/api/widget/register', async (req, res) => {
       return;
     }
 
+    if (!ownerUid && !DEMO_WIDGET_IDS.has(parsed.data.widgetId)) {
+      res.status(401).json({ error: 'Authentication required to create or update client chatbots.' });
+      return;
+    }
+
     const result = registerWidgetSnapshot(
       {
         ...parsed.data,
@@ -478,6 +531,35 @@ app.post('/api/widget/register', async (req, res) => {
   }
 });
 
+app.delete('/api/widget/:widgetId', async (req, res) => {
+  const widgetId = req.params.widgetId;
+  if (!/^[a-zA-Z0-9_-]{6,64}$/.test(widgetId)) {
+    res.status(400).json({ error: 'Invalid widget ID.' });
+    return;
+  }
+
+  let verified;
+  try {
+    verified = await verifyBearerToken(req);
+  } catch {
+    res.status(401).json({ error: 'Invalid authentication token.' });
+    return;
+  }
+
+  if (!verified) {
+    res.status(401).json({ error: 'Authentication required.' });
+    return;
+  }
+
+  const result = deleteWidgetRecord(widgetId, verified.uid);
+  if (!result.ok) {
+    res.status(403).json({ error: result.error || 'Forbidden.' });
+    return;
+  }
+
+  res.json({ ok: true });
+});
+
 app.get('/api/widget/:widgetId/config', (req, res) => {
   const widgetId = req.params.widgetId;
   if (!/^[a-zA-Z0-9_-]{6,64}$/.test(widgetId)) {
@@ -485,32 +567,40 @@ app.get('/api/widget/:widgetId/config', (req, res) => {
     return;
   }
 
-  const snapshot = getWidgetSnapshot(widgetId);
-  if (!snapshot || !snapshot.enabled) {
+  const record = getWidgetRecord(widgetId);
+  if (!record || !record.snapshot.enabled) {
     res.status(404).json({ error: 'Widget not found or currently disabled.' });
     return;
   }
 
-  const origin = (req.headers.origin || req.headers.referer || '').toString();
-  const serverHost = (req.headers['x-forwarded-host'] || req.headers.host || '').toString();
-  if (!isDomainAllowed(snapshot.allowedDomains, origin, serverHost)) {
-    res.status(403).json({
-      error: `Domain "${normalizeDomain(origin)}" is not in this widget's allowed domains list.`,
+  const { originHeader, serverHost, sameOriginBrowser } = getRequestOriginAndHost(req);
+  const domainEval = evaluateDomainAccess(record.snapshot.allowedDomains, originHeader, serverHost, {
+    sameOriginBrowser,
+  });
+  if (!domainEval.allowed) {
+    appendSecurityEvent({
+      type: 'domain_blocked',
+      widgetId,
+      origin: domainEval.normalizedOrigin || normalizeDomain(originHeader),
+      detail: domainEval.reason,
     });
+    res.status(403).json({ error: domainEval.reason });
     return;
   }
 
-  // Explicitly allow embedding only from approved origin when cross-origin
-  if (origin) {
-    try {
-      res.setHeader('Access-Control-Allow-Origin', new URL(origin).origin);
-      res.setHeader('Vary', 'Origin');
-    } catch {
-      // Ignore malformed origin header
-    }
-  }
-
-  res.json({ widget: snapshot });
+  setApprovedCorsOrigin(res, originHeader);
+  res.json({
+    widget: toSanitizedPublicConfig(record.snapshot),
+    metrics: {
+      totalConversations: record.totalConversations,
+      totalMessages: record.totalMessages,
+      totalLeadsCaptured: record.totalLeadsCaptured,
+      monthlyMessagesUsed: record.monthlyMessagesUsed,
+      monthlyMessageLimit: record.snapshot.monthlyMessageLimit ?? 2000,
+      domainVerificationStatus: record.domainVerificationStatus,
+      verifiedDomain: record.verifiedDomain,
+    },
+  });
 });
 
 app.post('/api/widget/:widgetId/chat', async (req, res) => {
@@ -531,12 +621,21 @@ app.post('/api/widget/:widgetId/chat', async (req, res) => {
     return;
   }
 
-  const origin = (req.headers.origin || req.headers.referer || '').toString();
-  const serverHost = (req.headers['x-forwarded-host'] || req.headers.host || '').toString();
-  if (!isDomainAllowed(snapshot.allowedDomains, origin, serverHost)) {
-    res.status(403).json({ error: 'Origin domain not authorized for this widget.' });
+  const { originHeader, serverHost, sameOriginBrowser } = getRequestOriginAndHost(req);
+  const domainEval = evaluateDomainAccess(snapshot.allowedDomains, originHeader, serverHost, {
+    sameOriginBrowser,
+  });
+  if (!domainEval.allowed) {
+    appendSecurityEvent({
+      type: 'domain_blocked',
+      widgetId,
+      origin: domainEval.normalizedOrigin || normalizeDomain(originHeader),
+      detail: domainEval.reason,
+    });
+    res.status(403).json({ error: domainEval.reason });
     return;
   }
+  setApprovedCorsOrigin(res, originHeader);
 
   const parsed = WidgetChatSchema.safeParse(req.body);
   if (!parsed.success) {
@@ -544,36 +643,78 @@ app.post('/api/widget/:widgetId/chat', async (req, res) => {
     return;
   }
 
-  const cfg = getProviderConfig();
-  if (!cfg.groqApiKey && !cfg.openRouterApiKey) {
-    // Public widget gracefully falls back to strict public FAQ + listing matcher (zero internal access!)
-    const localReply = buildPublicWidgetLocalReply(snapshot, parsed.data.message);
-    res.json({
-      provider: 'public_faq_matcher',
-      model: 'estsetup-public-lite',
-      liveAiConfigured: false,
-      ...localReply,
+  const quota = checkWidgetQuota(widgetId);
+  if (!quota.allowed) {
+    res.status(429).json({
+      code: 'QUOTA_EXCEEDED',
+      error: `This chatbot has reached its monthly limit (${quota.limit.toLocaleString()} messages).`,
     });
     return;
   }
 
-  try {
-    const aiResult = await runPublicWidgetAiWithFallback({
-      widget: snapshot,
-      message: parsed.data.message,
-      history: parsed.data.history,
-    });
-    res.json({ liveAiConfigured: true, ...aiResult });
-  } catch (err) {
-    console.error('Public widget AI error:', err instanceof Error ? err.message : err);
+  const visitorDomain = parsed.data.visitorDomain
+    ? normalizeDomain(parsed.data.visitorDomain)
+    : domainEval.normalizedOrigin || normalizeDomain(originHeader) || 'direct';
+
+  const cfg = getProviderConfig();
+  let replyPayload: {
+    provider: string;
+    model: string;
+    liveAiConfigured: boolean;
+    reply: string;
+    suggestLeadCapture: boolean;
+    matchedPropertyIds: string[];
+  };
+
+  if (!cfg.groqApiKey && !cfg.openRouterApiKey) {
     const localReply = buildPublicWidgetLocalReply(snapshot, parsed.data.message);
-    res.json({
+    replyPayload = {
       provider: 'public_faq_matcher',
-      model: 'fallback',
-      liveAiConfigured: true,
+      model: 'estsetup-public-lite',
+      liveAiConfigured: false,
       ...localReply,
-    });
+    };
+  } else {
+    try {
+      const aiResult = await runPublicWidgetAiWithFallback({
+        widget: snapshot,
+        message: parsed.data.message,
+        history: parsed.data.history,
+      });
+      replyPayload = { liveAiConfigured: true, ...aiResult };
+    } catch (err) {
+      console.error('Public widget AI error:', err instanceof Error ? err.message : err);
+      const localReply = buildPublicWidgetLocalReply(snapshot, parsed.data.message);
+      replyPayload = {
+        provider: 'public_faq_matcher',
+        model: 'fallback',
+        liveAiConfigured: true,
+        ...localReply,
+      };
+    }
   }
+
+  const matchedProp = replyPayload.matchedPropertyIds[0]
+    ? snapshot.publicListings.find((p) => p.id === replyPayload.matchedPropertyIds[0])?.name
+    : undefined;
+
+  const tracked = recordVisitorChatTurn({
+    widgetId,
+    sessionId: parsed.data.sessionId,
+    visitorDomain,
+    visitorMessage: parsed.data.message,
+    assistantReply: replyPayload.reply,
+    matchedPropertyName: matchedProp,
+  });
+
+  res.json({
+    ...replyPayload,
+    conversationId: tracked.conversationId,
+    totalConversations: tracked.totalConversations,
+    totalMessages: tracked.totalMessages,
+    monthlyMessagesUsed: quota.used + 1,
+    monthlyMessageLimit: quota.limit,
+  });
 });
 
 app.post('/api/widget/:widgetId/lead', (req, res) => {
@@ -593,12 +734,21 @@ app.post('/api/widget/:widgetId/lead', (req, res) => {
     return;
   }
 
-  const originHeader = (req.headers.origin || req.headers.referer || '').toString();
-  const serverHost = (req.headers['x-forwarded-host'] || req.headers.host || '').toString();
-  if (!isDomainAllowed(snapshot.allowedDomains, originHeader, serverHost)) {
-    res.status(403).json({ error: 'Origin domain not authorized to submit inquiries for this widget.' });
+  const { originHeader, serverHost, sameOriginBrowser } = getRequestOriginAndHost(req);
+  const domainEval = evaluateDomainAccess(snapshot.allowedDomains, originHeader, serverHost, {
+    sameOriginBrowser,
+  });
+  if (!domainEval.allowed) {
+    appendSecurityEvent({
+      type: 'domain_blocked',
+      widgetId,
+      origin: domainEval.normalizedOrigin || normalizeDomain(originHeader),
+      detail: domainEval.reason,
+    });
+    res.status(403).json({ error: domainEval.reason });
     return;
   }
+  setApprovedCorsOrigin(res, originHeader);
 
   const parsed = WidgetLeadSchema.safeParse(req.body);
   if (!parsed.success) {
@@ -606,16 +756,26 @@ app.post('/api/widget/:widgetId/lead', (req, res) => {
     return;
   }
 
-  const origin = normalizeDomain((req.headers.origin || req.headers.referer || 'direct').toString());
-  const submission = {
-    id: `wlead_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+  const result = submitWidgetLead({
     widgetId,
-    ...parsed.data,
-    origin,
-    createdAt: new Date().toISOString(),
-  };
-  addWidgetLead(submission);
-  res.status(201).json({ ok: true, leadId: submission.id });
+    name: parsed.data.name,
+    email: parsed.data.email,
+    phone: parsed.data.phone,
+    propertyId: parsed.data.propertyId,
+    propertyName: parsed.data.propertyName,
+    preferredDate: parsed.data.preferredDate,
+    message: parsed.data.message,
+    origin: domainEval.normalizedOrigin || normalizeDomain(originHeader) || 'direct',
+    honeypot: parsed.data.website,
+    sessionId: parsed.data.sessionId,
+  });
+
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error, code: result.code });
+    return;
+  }
+
+  res.status(201).json({ ok: true, leadId: result.lead.id, lead: result.lead });
 });
 
 app.get('/api/widget/:widgetId/leads', async (req, res) => {
@@ -625,24 +785,141 @@ app.get('/api/widget/:widgetId/leads', async (req, res) => {
     return;
   }
 
-  let requesterUid: string | null = null;
+  let verified: { uid: string; email: string; emailVerified: boolean } | null = null;
   if (req.headers.authorization?.startsWith('Bearer ')) {
     try {
-      const verified = await verifyBearerToken(req);
-      requesterUid = verified?.uid ?? null;
+      verified = await verifyBearerToken(req);
     } catch {
       res.status(401).json({ error: 'Unauthorized.' });
       return;
     }
   }
 
+  const isDemo = DEMO_WIDGET_IDS.has(widgetId);
+  if (!verified && !isDemo) {
+    res.status(401).json({ error: 'Authentication required to access chatbot leads.' });
+    return;
+  }
+
   const ownerUid = getWidgetOwner(widgetId);
-  if (ownerUid && ownerUid !== requesterUid) {
-    res.status(403).json({ error: 'Forbidden: you do not own this widget.' });
+  if (!isDemo && ownerUid && ownerUid !== verified?.uid) {
+    appendSecurityEvent({
+      type: 'auth_rejected',
+      widgetId,
+      detail: `Rejected cross-tenant leads read by ${verified?.uid ?? 'anonymous'} for owner ${ownerUid}.`,
+    });
+    res.status(403).json({ error: 'Forbidden: you do not own this chatbot.' });
     return;
   }
 
   res.json({ leads: getWidgetLeads(widgetId) });
+});
+
+app.get('/api/widget/:widgetId/conversations', async (req, res) => {
+  const widgetId = req.params.widgetId;
+  if (!/^[a-zA-Z0-9_-]{6,64}$/.test(widgetId)) {
+    res.status(400).json({ error: 'Invalid widget ID.' });
+    return;
+  }
+
+  let verified: { uid: string; email: string; emailVerified: boolean } | null = null;
+  if (req.headers.authorization?.startsWith('Bearer ')) {
+    try {
+      verified = await verifyBearerToken(req);
+    } catch {
+      res.status(401).json({ error: 'Unauthorized.' });
+      return;
+    }
+  }
+
+  const isDemo = DEMO_WIDGET_IDS.has(widgetId);
+  if (!verified && !isDemo) {
+    res.status(401).json({ error: 'Authentication required to view visitor conversations.' });
+    return;
+  }
+
+  const ownerUid = getWidgetOwner(widgetId);
+  if (!isDemo && ownerUid && ownerUid !== verified?.uid) {
+    appendSecurityEvent({
+      type: 'auth_rejected',
+      widgetId,
+      detail: `Rejected cross-tenant conversations read by ${verified?.uid ?? 'anonymous'} for owner ${ownerUid}.`,
+    });
+    res.status(403).json({ error: 'Forbidden: you do not own this chatbot.' });
+    return;
+  }
+
+  res.json({ conversations: getWidgetConversations(widgetId) });
+});
+
+app.post('/api/widget/:widgetId/verify', async (req, res) => {
+  const widgetId = req.params.widgetId;
+  if (!/^[a-zA-Z0-9_-]{6,64}$/.test(widgetId)) {
+    res.status(400).json({ error: 'Invalid widget ID.' });
+    return;
+  }
+
+  let verified: { uid: string; email: string; emailVerified: boolean } | null = null;
+  if (req.headers.authorization?.startsWith('Bearer ')) {
+    try {
+      verified = await verifyBearerToken(req);
+    } catch {
+      res.status(401).json({ error: 'Invalid authentication token.' });
+      return;
+    }
+  }
+
+  const isDemo = DEMO_WIDGET_IDS.has(widgetId);
+  if (!verified && !isDemo) {
+    res.status(401).json({ error: 'Authentication required.' });
+    return;
+  }
+
+  const ownerUid = getWidgetOwner(widgetId);
+  if (!isDemo && ownerUid && ownerUid !== verified?.uid) {
+    res.status(403).json({ error: 'Forbidden: you do not own this chatbot.' });
+    return;
+  }
+
+  const parsed = VerifyDomainSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Enter a valid domain name (e.g., youragency.com).' });
+    return;
+  }
+
+  const serverHost = (req.headers['x-forwarded-host'] || req.headers.host || '').toString().split(',')[0].trim();
+  const verification = await verifyWidgetInstallation({
+    widgetId,
+    domain: parsed.data.domain,
+    serverHost,
+  });
+
+  res.json(verification);
+});
+
+app.get('/api/security/logs', async (req, res) => {
+  let verified: { uid: string; email: string; emailVerified: boolean } | null = null;
+  if (req.headers.authorization?.startsWith('Bearer ')) {
+    try {
+      verified = await verifyBearerToken(req);
+    } catch {
+      res.status(401).json({ error: 'Unauthorized.' });
+      return;
+    }
+  }
+
+  if (!verified) {
+    res.status(401).json({ error: 'Authentication required.' });
+    return;
+  }
+
+  const requestedIds = String(req.query.widgetIds || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter((id) => /^[a-zA-Z0-9_-]{6,64}$/.test(id))
+    .filter((id) => DEMO_WIDGET_IDS.has(id) || getWidgetOwner(id) === verified?.uid);
+
+  res.json({ logs: getSecurityLogs(requestedIds) });
 });
 
 // ---- EMBEDDABLE LOADER SCRIPT (widget.estsetup.com/embed.js) ----
@@ -663,6 +940,10 @@ app.get('/embed.js', (req, res) => {
     return;
   }
 
+  var posAttr = current.getAttribute('data-position') === 'bottom-left' ? 'bottom-left' : 'bottom-right';
+  var themeAttr = current.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+  var colorAttr = current.getAttribute('data-color') || '';
+
   var baseUrl = ${JSON.stringify(origin)};
   var scriptSrc = current.getAttribute('src') || '';
   try {
@@ -673,22 +954,44 @@ app.get('/embed.js', (req, res) => {
 
   var container = document.createElement('div');
   container.id = 'estsetup-widget-container';
-  container.style.cssText = 'position:fixed;bottom:20px;right:20px;z-index:2147483000;font-family:system-ui,-apple-system,sans-serif;';
+  var horiz = posAttr === 'bottom-left' ? 'left:20px;right:auto;' : 'right:20px;left:auto;';
+  container.style.cssText = 'all:initial;position:fixed;bottom:20px;' + horiz + 'z-index:2147483000;font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;display:flex;flex-direction:column;align-items:' + (posAttr === 'bottom-left' ? 'flex-start' : 'flex-end') + ';';
 
   var isOpen = false;
+  var configError = '';
+
+  var errorNotice = document.createElement('div');
+  errorNotice.style.cssText = 'display:none;max-width:300px;margin-bottom:10px;padding:12px 14px;border-radius:12px;border:1px solid #FECACA;background:#FEF2F2;color:#991B1B;font-size:12px;line-height:1.45;box-shadow:0 12px 30px rgba(17,19,24,0.12);';
+
   var iframe = document.createElement('iframe');
   iframe.title = 'ESTSETUP Website Assistant';
-  iframe.src = baseUrl + '/widget/' + encodeURIComponent(widgetId) + '?embed=1';
+  iframe.src = baseUrl + '/widget/' + encodeURIComponent(widgetId) + '?embed=1&hostOrigin=' + encodeURIComponent(window.location.origin) + '&theme=' + encodeURIComponent(themeAttr) + '&position=' + encodeURIComponent(posAttr);
   iframe.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms');
-  iframe.style.cssText = 'display:none;width:380px;max-width:calc(100vw - 32px);height:560px;max-height:calc(100vh - 104px);border:1px solid #E4E7EB;border-radius:16px;box-shadow:0 20px 50px rgba(17,19,24,0.18);background:#FFFFFF;margin-bottom:12px;';
+  iframe.style.cssText = 'display:none;width:380px;max-width:calc(100vw - 24px);height:560px;max-height:calc(100vh - 104px);border:1px solid #E4E7EB;border-radius:16px;box-shadow:0 20px 50px rgba(17,19,24,0.18);background:#FFFFFF;margin-bottom:12px;';
 
   var launcher = document.createElement('button');
   launcher.type = 'button';
   launcher.setAttribute('aria-label', 'Open property assistant chat');
   launcher.textContent = 'Chat';
-  launcher.style.cssText = 'display:flex;align-items:center;justify-content:center;height:52px;padding:0 20px;border-radius:999px;border:none;background:#111318;color:#FFFFFF;font-size:14px;font-weight:600;cursor:pointer;box-shadow:0 8px 24px rgba(17,19,24,0.24);margin-left:auto;';
+  var bgColor = /^#[0-9a-fA-F]{6}$/.test(colorAttr) ? colorAttr : '#111318';
+  launcher.style.cssText = 'display:flex;align-items:center;justify-content:center;height:52px;padding:0 20px;border-radius:999px;border:none;background:' + bgColor + ';color:#FFFFFF;font-size:14px;font-weight:600;cursor:pointer;box-shadow:0 8px 24px rgba(17,19,24,0.24);font-family:inherit;';
+
+  function renderError(msg) {
+    configError = msg;
+    errorNotice.textContent = msg + ' ';
+    var closeSpan = document.createElement('button');
+    closeSpan.type = 'button';
+    closeSpan.textContent = 'Dismiss';
+    closeSpan.style.cssText = 'margin-left:6px;background:none;border:none;color:#991B1B;font-weight:700;text-decoration:underline;cursor:pointer;padding:0;font-size:12px;';
+    closeSpan.onclick = function() { errorNotice.style.display = 'none'; };
+    errorNotice.appendChild(closeSpan);
+  }
 
   function toggle() {
+    if (configError) {
+      errorNotice.style.display = errorNotice.style.display === 'block' ? 'none' : 'block';
+      return;
+    }
     isOpen = !isOpen;
     iframe.style.display = isOpen ? 'block' : 'none';
     launcher.textContent = isOpen ? 'Close' : 'Chat';
@@ -703,6 +1006,26 @@ app.get('/embed.js', (req, res) => {
     }
   });
 
+  fetch(baseUrl + '/api/widget/' + encodeURIComponent(widgetId) + '/config', { credentials: 'omit' })
+    .then(function(r) { return r.json().then(function(d) { return { ok: r.ok, data: d }; }); })
+    .then(function(res) {
+      if (!res.ok || !res.data || !res.data.widget) {
+        renderError((res.data && res.data.error) || 'Chatbot is unavailable on this domain.');
+        return;
+      }
+      var w = res.data.widget;
+      if (w.brandColor && /^#[0-9a-fA-F]{6}$/.test(w.brandColor) && !colorAttr) {
+        launcher.style.background = w.brandColor;
+      }
+      if (w.botName) {
+        launcher.textContent = w.botName.slice(0, 18);
+      }
+    })
+    .catch(function() {
+      renderError('Unable to connect to ESTSETUP assistant service.');
+    });
+
+  container.appendChild(errorNotice);
   container.appendChild(iframe);
   container.appendChild(launcher);
   document.body.appendChild(container);

@@ -43,6 +43,25 @@ export type AuditEntityType =
   | 'subscription'
   | 'system';
 
+export type BotPersonality = 'professional' | 'friendly' | 'concise' | 'luxury';
+export type WidgetTheme = 'light' | 'dark';
+export type WidgetPosition = 'bottom-right' | 'bottom-left';
+export type DomainVerificationStatus = 'pending' | 'verified' | 'failed';
+
+export interface OrganizationAiSettings {
+  defaultProvider: 'groq' | 'openrouter';
+  groqModel: string;
+  openRouterModel: string;
+  defaultTemperature: number;
+  monthlyMessageLimit: number;
+}
+
+export interface OrganizationSecuritySettings {
+  enforceDomainAllowlist: boolean;
+  requireOriginHeader: boolean;
+  spamProtectionEnabled: boolean;
+}
+
 export interface Organization {
   id: string;
   ownerId: string;
@@ -62,6 +81,8 @@ export interface Organization {
   notifySales: boolean;
   notifyPayments: boolean;
   notifyUsage: boolean;
+  aiSettings?: OrganizationAiSettings;
+  securitySettings?: OrganizationSecuritySettings;
   createdAt: string;
   updatedAt: string;
 }
@@ -133,6 +154,8 @@ export interface Lead {
   notes: string;
   preferredDate: string;
   assignedTo: string;
+  widgetId?: string;
+  botName?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -169,8 +192,15 @@ export interface WebsiteBotConfig {
   ownerId: string;
   widgetId: string;
   botName: string;
+  description?: string;
   welcomeMessage: string;
   brandColor: string;
+  avatarUrl?: string;
+  theme?: WidgetTheme;
+  position?: WidgetPosition;
+  personality?: BotPersonality;
+  aiModel?: string;
+  temperature?: number;
   businessSummary: string;
   faqs: WebsiteBotFaq[];
   allowedDomains: string[];
@@ -178,6 +208,9 @@ export interface WebsiteBotConfig {
   includeSoldListings: boolean;
   collectPhone: boolean;
   bookingEnabled: boolean;
+  domainVerificationStatus?: DomainVerificationStatus;
+  verifiedDomain?: string;
+  verifiedAt?: string;
   totalConversations: number;
   totalMessages: number;
   totalLeadsCaptured: number;
@@ -197,9 +230,12 @@ export interface VisitorConversation {
   id: string;
   ownerId: string;
   widgetId: string;
+  botName?: string;
   visitorName: string;
   visitorEmail: string;
+  visitorPhone?: string;
   visitorDomain: string;
+  interestedProperty?: string;
   leadCaptured: boolean;
   messages: VisitorConversationMessage[];
   createdAt: string;
@@ -221,8 +257,15 @@ export interface PublicPropertyListing {
 export interface PublicWidgetSnapshot {
   widgetId: string;
   botName: string;
+  description?: string;
   welcomeMessage: string;
   brandColor: string;
+  avatarUrl?: string;
+  theme?: WidgetTheme;
+  position?: WidgetPosition;
+  personality?: BotPersonality;
+  aiModel?: string;
+  temperature?: number;
   businessSummary: string;
   businessName: string;
   currency: CurrencyCode;
@@ -231,6 +274,7 @@ export interface PublicWidgetSnapshot {
   enabled: boolean;
   collectPhone: boolean;
   bookingEnabled: boolean;
+  monthlyMessageLimit?: number;
   publicListings: PublicPropertyListing[];
   updatedAt: string;
 }
@@ -450,12 +494,15 @@ export interface BusinessInsight {
 
 export type AppRoute =
   | 'home'
+  | 'chatbots'
+  | 'bot'
+  | 'conversations'
+  | 'leads'
+  | 'install'
+  | 'profile'
   | 'portfolio'
   | 'chat'
-  | 'profile'
-  | 'leads'
   | 'transactions'
-  | 'bot'
   | 'analytics'
   | 'team'
   | 'admin';

@@ -57,12 +57,28 @@ export function createDefaultOrganization(
     notifySales: true,
     notifyPayments: true,
     notifyUsage: true,
+    aiSettings: {
+      defaultProvider: 'groq',
+      groqModel: 'openai/gpt-oss-20b',
+      openRouterModel: 'openrouter/free',
+      defaultTemperature: 0.2,
+      monthlyMessageLimit: DEFAULT_PRICING_CONFIG.includedMessages,
+    },
+    securitySettings: {
+      enforceDomainAllowlist: true,
+      requireOriginHeader: true,
+      spamProtectionEnabled: true,
+    },
     createdAt: now,
     updatedAt: now,
   };
 }
 
-export function createSeedMembers(orgId: string, ownerName = 'Alex Mercer', ownerEmail = 'alex@mercerestates.example'): OrganizationMember[] {
+export function createSeedMembers(
+  orgId: string,
+  ownerName = 'Alex Mercer',
+  ownerEmail = 'alex@mercerestates.example'
+): OrganizationMember[] {
   return [
     {
       id: `mem-${orgId}-owner`,
@@ -276,6 +292,8 @@ export function createSeedLeads(ownerId: string): Lead[] {
       notes: 'Asked via website widget about waterfront parking and HOA dues.',
       preferredDate: '2027-01-04',
       assignedTo: 'Sarah Chen',
+      widgetId: 'est_mercer_demo01',
+      botName: 'Mercer Concierge',
       createdAt: isoHoursAgo(36),
       updatedAt: isoHoursAgo(12),
     },
@@ -294,6 +312,8 @@ export function createSeedLeads(ownerId: string): Lead[] {
       notes: 'Interested in multi-unit duplexes or boutique retail assets.',
       preferredDate: '',
       assignedTo: 'Unassigned',
+      widgetId: 'est_mercer_demo01',
+      botName: 'Mercer Concierge',
       createdAt: isoHoursAgo(8),
       updatedAt: isoHoursAgo(8),
     },
@@ -387,32 +407,49 @@ export function createSeedTransactions(ownerId: string): FinancialTransaction[] 
   ];
 }
 
-export function createDefaultWebsiteBot(ownerId: string): WebsiteBotConfig {
-  const widgetId = ownerId === 'demo-tenant' ? 'est_mercer_demo01' : `est_${ownerId.slice(0, 10).replace(/[^a-zA-Z0-9]/g, '')}_bot`;
+export function createDefaultWebsiteBot(ownerId: string, customIndex = 0): WebsiteBotConfig {
+  const widgetId =
+    ownerId === 'demo-tenant' && customIndex === 0
+      ? 'est_mercer_demo01'
+      : `est_${ownerId.slice(0, 8).replace(/[^a-zA-Z0-9]/g, '')}_bot${customIndex > 0 ? customIndex + 1 : ''}`;
   return {
-    id: `bot-${ownerId}`,
+    id: customIndex === 0 ? `bot-${ownerId}` : `bot-${ownerId}-${customIndex + 1}`,
     ownerId,
     widgetId,
-    botName: 'Mercer Concierge',
-    welcomeMessage: 'Hi! Ask me about available listings, pricing, or schedule a private viewing with Mercer Real Estate.',
+    botName: customIndex === 0 ? 'Mercer Concierge' : `Mercer Advisor ${customIndex + 1}`,
+    description:
+      customIndex === 0
+        ? 'Primary brokerage website assistant answering listing inquiries and scheduling tours.'
+        : 'Dedicated regional listing & viewing booking assistant.',
+    welcomeMessage:
+      'Hi! Ask me about available listings, pricing, or schedule a private viewing with Mercer Real Estate.',
     brandColor: '#111318',
+    avatarUrl: '',
+    theme: 'light',
+    position: 'bottom-right',
+    personality: 'professional',
+    aiModel: 'openai/gpt-oss-20b',
+    temperature: 0.2,
     businessSummary:
       'Mercer Real Estate Group represents architectural residences, waterfront lofts, and boutique commercial spaces across Palo Alto, Seattle, Austin, and Denver.',
     faqs: [
       {
         id: 'faq-1',
         question: 'How do I schedule a property viewing?',
-        answer: 'Share your name, email, and preferred date in the inquiry form and our team will confirm your private tour within 2 business hours.',
+        answer:
+          'Share your name, email, and preferred date in the inquiry form and our team will confirm your private tour within 2 business hours.',
       },
       {
         id: 'faq-2',
         question: 'Do you assist with financing or cash offers?',
-        answer: 'Yes. We coordinate with preferred mortgage lenders and escrow partners for both financed and all-cash closings.',
+        answer:
+          'Yes. We coordinate with preferred mortgage lenders and escrow partners for both financed and all-cash closings.',
       },
       {
         id: 'faq-3',
         question: 'Are reservation deposits refundable?',
-        answer: 'Standard earnest money deposits hold a property off-market during inspection and follow the agreed purchase contract terms.',
+        answer:
+          'Standard earnest money deposits hold a property off-market during inspection and follow the agreed purchase contract terms.',
       },
     ],
     allowedDomains: ['mercerestates.example', 'localhost'],
@@ -420,6 +457,9 @@ export function createDefaultWebsiteBot(ownerId: string): WebsiteBotConfig {
     includeSoldListings: false,
     collectPhone: true,
     bookingEnabled: true,
+    domainVerificationStatus: 'verified',
+    verifiedDomain: 'localhost',
+    verifiedAt: isoHoursAgo(12),
     totalConversations: 14,
     totalMessages: 46,
     totalLeadsCaptured: 2,
@@ -429,15 +469,49 @@ export function createDefaultWebsiteBot(ownerId: string): WebsiteBotConfig {
   };
 }
 
+export function createSeedWebsiteBots(ownerId: string): WebsiteBotConfig[] {
+  const primary = createDefaultWebsiteBot(ownerId, 0);
+  if (ownerId !== 'demo-tenant') {
+    return [primary];
+  }
+  const secondary: WebsiteBotConfig = {
+    ...createDefaultWebsiteBot(ownerId, 1),
+    id: `bot-${ownerId}-rentals`,
+    widgetId: 'est_mercer_concierge02',
+    botName: 'Waterfront Luxury Desk',
+    description: 'Dedicated concierge for waterfront apartments, private tours, and investor inquiries.',
+    welcomeMessage: 'Welcome to our Waterfront Desk. Ask about Harbor Loft availability or private viewings.',
+    brandColor: '#0F766E',
+    theme: 'light',
+    position: 'bottom-right',
+    personality: 'luxury',
+    allowedDomains: ['waterfront.mercerestates.example', 'localhost'],
+    enabled: true,
+    domainVerificationStatus: 'pending',
+    verifiedDomain: '',
+    verifiedAt: '',
+    totalConversations: 5,
+    totalMessages: 14,
+    totalLeadsCaptured: 1,
+    lastActiveAt: isoHoursAgo(24),
+    createdAt: isoHoursAgo(140),
+    updatedAt: isoHoursAgo(24),
+  };
+  return [primary, secondary];
+}
+
 export function createSeedVisitorConversations(ownerId: string, widgetId: string): VisitorConversation[] {
   return [
     {
       id: 'vconv-1',
       ownerId,
       widgetId,
+      botName: 'Mercer Concierge',
       visitorName: 'Claire Bennett',
       visitorEmail: 'claire.bennett@example.com',
+      visitorPhone: '+1 (206) 555-0193',
       visitorDomain: 'mercerestates.example',
+      interestedProperty: 'Harbor Loft 102',
       leadCaptured: true,
       createdAt: isoHoursAgo(36),
       updatedAt: isoHoursAgo(35),
@@ -460,9 +534,12 @@ export function createSeedVisitorConversations(ownerId: string, widgetId: string
       id: 'vconv-2',
       ownerId,
       widgetId,
+      botName: 'Mercer Concierge',
       visitorName: 'Omar Al-Mansoor',
       visitorEmail: 'omar@crescentcap.example',
+      visitorPhone: '+1 (415) 555-0177',
       visitorDomain: 'mercerestates.example',
+      interestedProperty: 'Portfolio Investment',
       leadCaptured: true,
       createdAt: isoHoursAgo(8),
       updatedAt: isoHoursAgo(8),
@@ -476,7 +553,8 @@ export function createSeedVisitorConversations(ownerId: string, widgetId: string
         {
           id: 'vm-4',
           role: 'assistant',
-          content: 'Yes, we represent residential and commercial investors. Share your contact details and budget to connect with an advisor.',
+          content:
+            'Yes, we represent residential and commercial investors. Share your contact details and budget to connect with an advisor.',
           createdAt: isoHoursAgo(8),
         },
       ],

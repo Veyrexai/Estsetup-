@@ -1,14 +1,36 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import os from 'node:os';
+import path from 'node:path';
+import fs from 'node:fs';
+
+const tempStorePath = path.join(os.tmpdir(), `estsetup-widget-test-${Date.now()}.json`);
+process.env.ESTSETUP_STORE_PATH = tempStorePath;
+
 import {
   buildPublicWidgetLocalReply,
   checkIdempotency,
+  checkWidgetQuota,
+  evaluateDomainAccess,
+  getWidgetConversations,
   getWidgetSnapshot,
   isDomainAllowed,
   normalizeDomain,
+  recordVisitorChatTurn,
   registerWidgetSnapshot,
   saveIdempotency,
+  submitWidgetLead,
+  verifyWidgetInstallation,
 } from './widgetRegistry.ts';
+import { reloadPersistentStoreFromDisk } from './persistentStore.ts';
+
+test.after(() => {
+  try {
+    fs.unlinkSync(tempStorePath);
+  } catch {
+    // ignore cleanup failure
+  }
+});
 
 test('normalizeDomain strips protocols, paths, and ports', () => {
   assert.equal(normalizeDomain('https://MercerHomes.com:8443/listings'), 'mercerhomes.com');
@@ -17,14 +39,20 @@ test('normalizeDomain strips protocols, paths, and ports', () => {
   assert.equal(normalizeDomain('   '), '');
 });
 
-test('isDomainAllowed validates exact, www, wildcard, and localhost origins', () => {
+test('isDomainAllowed enforces strict allowlist without wildcard preview bypasses', () => {
   const allowed = ['mercerhomes.com', '*.partner-site.io'];
   assert.equal(isDomainAllowed(allowed, 'https://mercerhomes.com'), true);
   assert.equal(isDomainAllowed(allowed, 'https://www.mercerhomes.com'), true);
   assert.equal(isDomainAllowed(allowed, 'https://app.partner-site.io'), true);
-  assert.equal(isDomainAllowed(allowed, 'http://localhost:3000'), true);
-  assert.equal(isDomainAllowed(allowed, 'https://preview.run.app'), true);
+  assert.equal(isDomainAllowed(allowed, 'http://localhost:3000', undefined, { isProd: false }), true);
+  // Unauthorized origins including arbitrary *.run.app must be blocked unless allowlisted
+  assert.equal(isDomainAllowed(allowed, 'https://attacker.run.app'), false);
   assert.equal(isDomainAllowed(allowed, 'https://evil-domain.com'), false);
+  // Empty allowlist must deny external origins
+  assert.equal(isDomainAllowed([], 'https://evil-domain.com'), false);
+  // Missing Origin header must deny unless explicit same-origin browser request
+  assert.equal(evaluateDomainAccess(allowed, undefined, 'localhost:3000', { sameOriginBrowser: false }).allowed, false);
+  assert.equal(evaluateDomainAccess(allowed, undefined, 'localhost:3000', { sameOriginBrowser: true }).allowed, true);
 });
 
 test('buildPublicWidgetLocalReply answers public listings and blocks private probes', () => {
@@ -43,7 +71,7 @@ test('buildPublicWidgetLocalReply answers public listings and blocks private pro
   assert.ok(keyProbe.reply.toLowerCase().includes('cannot access private'));
 });
 
-test('registerWidgetSnapshot enforces owner binding and strips Sold listings', () => {
+test('registerWidgetSnapshot enforces owner binding, strips Sold listings, and persists to disk', () => {
   const demo = getWidgetSnapshot('est_mercer_demo01');
   assert.ok(demo);
 
@@ -52,6 +80,7 @@ test('registerWidgetSnapshot enforces owner binding and strips Sold listings', (
     {
       ...demo,
       widgetId: ownedId,
+      monthlyMessageLimit: 2,
       publicListings: [
         ...demo.publicListings,
         {
@@ -71,22 +100,119 @@ test('registerWidgetSnapshot enforces owner binding and strips Sold listings', (
   );
   assert.equal(first.ok, true);
 
+  // Reload from disk to confirm durable persistence
+  reloadPersistentStoreFromDisk();
   const saved = getWidgetSnapshot(ownedId);
   assert.ok(saved);
-  assert.equal(
-    saved.publicListings.some((p) => p.status === 'Sold'),
-    false
-  );
+  assert.equal(saved.publicListings.some((p) => p.status === 'Sold'), false);
 
-  // Another user or anonymous request cannot overwrite owner-a's widget
-  const hijackAnon = registerWidgetSnapshot({ ...demo, widgetId: ownedId }, null);
-  assert.equal(hijackAnon.ok, false);
+  // Anonymous or cross-tenant overwrite must fail
+  assert.equal(registerWidgetSnapshot({ ...demo, widgetId: ownedId }, null).ok, false);
+  assert.equal(registerWidgetSnapshot({ ...demo, widgetId: ownedId }, 'owner-b').ok, false);
+  assert.equal(registerWidgetSnapshot({ ...demo, widgetId: ownedId, monthlyMessageLimit: 2 }, 'owner-a').ok, true);
 
-  const hijackOther = registerWidgetSnapshot({ ...demo, widgetId: ownedId }, 'owner-b');
-  assert.equal(hijackOther.ok, false);
+  // Quota enforcement & conversation tracking
+  assert.equal(checkWidgetQuota(ownedId).allowed, true);
+  recordVisitorChatTurn({
+    widgetId: ownedId,
+    sessionId: 'sess_abc123',
+    visitorDomain: 'mercerhomes.com',
+    visitorMessage: 'Hello',
+    assistantReply: 'Welcome!',
+  });
+  recordVisitorChatTurn({
+    widgetId: ownedId,
+    sessionId: 'sess_abc123',
+    visitorDomain: 'mercerhomes.com',
+    visitorMessage: 'Show houses',
+    assistantReply: 'Here are houses.',
+  });
+  assert.equal(checkWidgetQuota(ownedId).allowed, false);
+  assert.equal(getWidgetConversations(ownedId).length, 1);
+  assert.equal(getWidgetConversations(ownedId)[0].messages.length, 4);
+});
 
-  const ownerUpdate = registerWidgetSnapshot({ ...demo, widgetId: ownedId }, 'owner-a');
-  assert.equal(ownerUpdate.ok, true);
+test('submitWidgetLead blocks honeypot spam, excessive URLs, and 30-min duplicate leads', () => {
+  const demo = getWidgetSnapshot('est_mercer_demo01');
+  assert.ok(demo);
+
+  const spam = submitWidgetLead({
+    widgetId: demo.widgetId,
+    name: 'Bot',
+    email: 'bot@spam.test',
+    phone: '',
+    propertyId: '',
+    propertyName: '',
+    preferredDate: '',
+    message: 'Buy crypto',
+    origin: 'localhost',
+    honeypot: 'http://spam.example',
+  });
+  assert.equal(spam.ok, false);
+  if (!spam.ok) assert.equal(spam.status, 400);
+
+  const linkSpam = submitWidgetLead({
+    widgetId: demo.widgetId,
+    name: 'LinkBot',
+    email: 'links@spam.test',
+    phone: '',
+    propertyId: '',
+    propertyName: '',
+    preferredDate: '',
+    message: 'Check https://a.com https://b.com https://c.com now',
+    origin: 'localhost',
+  });
+  assert.equal(linkSpam.ok, false);
+  if (!linkSpam.ok) assert.equal(linkSpam.status, 400);
+
+  const uniqueEmail = `buyer_${Date.now()}@example.com`;
+  const okLead = submitWidgetLead({
+    widgetId: demo.widgetId,
+    name: 'Jordan Lee',
+    email: uniqueEmail,
+    phone: '555-0199',
+    propertyId: 'prop-1',
+    propertyName: 'Oak Street House',
+    preferredDate: '2027-01-15',
+    message: 'Looking for a morning tour.',
+    origin: 'localhost',
+  });
+  assert.equal(okLead.ok, true);
+
+  const duplicate = submitWidgetLead({
+    widgetId: demo.widgetId,
+    name: 'Jordan Lee',
+    email: uniqueEmail,
+    phone: '555-0199',
+    propertyId: 'prop-1',
+    propertyName: 'Oak Street House',
+    preferredDate: '2027-01-15',
+    message: 'Looking for a morning tour.',
+    origin: 'localhost',
+  });
+  assert.equal(duplicate.ok, false);
+  if (!duplicate.ok) {
+    assert.equal(duplicate.status, 409);
+    assert.equal(duplicate.code, 'DUPLICATE_LEAD');
+  }
+});
+
+test('verifyWidgetInstallation passes allowlisted localhost and rejects SSRF private hosts', async () => {
+  const ssrf = await verifyWidgetInstallation({
+    widgetId: 'est_mercer_demo01',
+    domain: '169.254.169.254',
+    skipRemoteFetch: true,
+  });
+  assert.equal(ssrf.verified, false);
+
+  const localRes = await verifyWidgetInstallation({
+    widgetId: 'est_mercer_demo01',
+    domain: 'localhost',
+    serverHost: 'localhost:3000',
+    skipRemoteFetch: true,
+  });
+  assert.equal(localRes.verified, true);
+  assert.ok(localRes.checks.every((c) => c.ok));
 });
 
 test('checkIdempotency deduplicates repeated keys', () => {

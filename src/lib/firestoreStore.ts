@@ -30,6 +30,7 @@ import type {
   PropertyImageItem,
   TransactionDraft,
   UsageMetric,
+  VisitorConversation,
   WebsiteBotConfig,
 } from '../types/domain';
 
@@ -72,6 +73,24 @@ export async function loadOrCreateOrganization(
         notifySales: Boolean(d.notifySales),
         notifyPayments: Boolean(d.notifyPayments),
         notifyUsage: Boolean(d.notifyUsage),
+        aiSettings:
+          d.aiSettings && typeof d.aiSettings === 'object'
+            ? {
+                defaultProvider: d.aiSettings.defaultProvider === 'openrouter' ? 'openrouter' : 'groq',
+                groqModel: String(d.aiSettings.groqModel ?? 'openai/gpt-oss-20b'),
+                openRouterModel: String(d.aiSettings.openRouterModel ?? 'openrouter/free'),
+                defaultTemperature: Number(d.aiSettings.defaultTemperature ?? 0.2),
+                monthlyMessageLimit: Number(d.aiSettings.monthlyMessageLimit ?? 2000),
+              }
+            : undefined,
+        securitySettings:
+          d.securitySettings && typeof d.securitySettings === 'object'
+            ? {
+                enforceDomainAllowlist: Boolean(d.securitySettings.enforceDomainAllowlist ?? true),
+                requireOriginHeader: Boolean(d.securitySettings.requireOriginHeader ?? true),
+                spamProtectionEnabled: Boolean(d.securitySettings.spamProtectionEnabled ?? true),
+              }
+            : undefined,
         createdAt: toIsoString(d.createdAt),
         updatedAt: toIsoString(d.updatedAt),
       };
@@ -95,6 +114,8 @@ export async function loadOrCreateOrganization(
       notifySales: defaults.notifySales,
       notifyPayments: defaults.notifyPayments,
       notifyUsage: defaults.notifyUsage,
+      ...(defaults.aiSettings ? { aiSettings: defaults.aiSettings } : {}),
+      ...(defaults.securitySettings ? { securitySettings: defaults.securitySettings } : {}),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -117,11 +138,13 @@ export async function updateOrganizationSettings(
     | 'notifySales'
     | 'notifyPayments'
     | 'notifyUsage'
+    | 'aiSettings'
+    | 'securitySettings'
   >
 ): Promise<void> {
   const orgPath = `organizations/${uid}`;
   try {
-    await updateDoc(doc(db, 'organizations', uid), {
+    const clean: Record<string, unknown> = {
       businessName: patch.businessName.trim().slice(0, 120),
       ownerName: patch.ownerName.trim().slice(0, 100),
       contactEmail: patch.contactEmail.trim().slice(0, 160),
@@ -132,7 +155,24 @@ export async function updateOrganizationSettings(
       notifyPayments: patch.notifyPayments,
       notifyUsage: patch.notifyUsage,
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (patch.aiSettings) {
+      clean.aiSettings = {
+        defaultProvider: patch.aiSettings.defaultProvider === 'openrouter' ? 'openrouter' : 'groq',
+        groqModel: patch.aiSettings.groqModel.trim().slice(0, 100),
+        openRouterModel: patch.aiSettings.openRouterModel.trim().slice(0, 100),
+        defaultTemperature: Math.min(1, Math.max(0, Number(patch.aiSettings.defaultTemperature ?? 0.2))),
+        monthlyMessageLimit: Math.min(500_000, Math.max(100, Math.floor(Number(patch.aiSettings.monthlyMessageLimit ?? 2000)))),
+      };
+    }
+    if (patch.securitySettings) {
+      clean.securitySettings = {
+        enforceDomainAllowlist: Boolean(patch.securitySettings.enforceDomainAllowlist),
+        requireOriginHeader: Boolean(patch.securitySettings.requireOriginHeader),
+        spamProtectionEnabled: Boolean(patch.securitySettings.spamProtectionEnabled),
+      };
+    }
+    await updateDoc(doc(db, 'organizations', uid), clean);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, orgPath);
   }
@@ -695,6 +735,8 @@ export async function fetchLeads(orgId: string): Promise<Lead[]> {
         notes: String(data.notes ?? ''),
         preferredDate: String(data.preferredDate ?? ''),
         assignedTo: String(data.assignedTo ?? 'Unassigned'),
+        widgetId: data.widgetId ? String(data.widgetId) : undefined,
+        botName: data.botName ? String(data.botName) : undefined,
         createdAt: toIsoString(data.createdAt),
         updatedAt: toIsoString(data.updatedAt),
       };
@@ -722,6 +764,8 @@ export async function saveNewLead(orgId: string, draft: LeadDraft, customId?: st
       notes: draft.notes.slice(0, 1500),
       preferredDate: draft.preferredDate.slice(0, 40),
       assignedTo: draft.assignedTo.slice(0, 100),
+      ...(draft.widgetId ? { widgetId: draft.widgetId.slice(0, 64) } : {}),
+      ...(draft.botName ? { botName: draft.botName.slice(0, 80) } : {}),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -749,6 +793,8 @@ export async function patchLead(orgId: string, leadId: string, patch: Partial<Le
     if (patch.notes !== undefined) clean.notes = patch.notes.slice(0, 1500);
     if (patch.preferredDate !== undefined) clean.preferredDate = patch.preferredDate.slice(0, 40);
     if (patch.assignedTo !== undefined) clean.assignedTo = patch.assignedTo.slice(0, 100);
+    if (patch.widgetId !== undefined) clean.widgetId = patch.widgetId.slice(0, 64);
+    if (patch.botName !== undefined) clean.botName = patch.botName.slice(0, 80);
     await updateDoc(doc(db, 'organizations', orgId, 'leads', safeId), clean);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
@@ -830,43 +876,68 @@ export async function saveNewTransaction(
   }
 }
 
-// ---- WEBSITE AI BOT ----
-export async function fetchWebsiteBot(orgId: string): Promise<WebsiteBotConfig | null> {
+// ---- WEBSITE AI BOTS (multi-bot per organization) ----
+function mapWebsiteBotDoc(d: { id: string; data: () => Record<string, unknown> }): WebsiteBotConfig {
+  const data = d.data();
+  return {
+    id: d.id,
+    ownerId: String(data.ownerId),
+    widgetId: String(data.widgetId),
+    botName: String(data.botName),
+    description: data.description ? String(data.description) : '',
+    welcomeMessage: String(data.welcomeMessage),
+    brandColor: String(data.brandColor),
+    avatarUrl: data.avatarUrl ? String(data.avatarUrl) : '',
+    theme: data.theme === 'dark' ? 'dark' : 'light',
+    position: data.position === 'bottom-left' ? 'bottom-left' : 'bottom-right',
+    personality:
+      data.personality === 'friendly' ||
+      data.personality === 'concise' ||
+      data.personality === 'luxury'
+        ? data.personality
+        : 'professional',
+    aiModel: data.aiModel ? String(data.aiModel) : 'openai/gpt-oss-20b',
+    temperature: typeof data.temperature === 'number' ? data.temperature : 0.2,
+    businessSummary: String(data.businessSummary ?? ''),
+    faqs: Array.isArray(data.faqs) ? data.faqs : [],
+    allowedDomains: Array.isArray(data.allowedDomains) ? data.allowedDomains : [],
+    enabled: Boolean(data.enabled),
+    includeSoldListings: Boolean(data.includeSoldListings),
+    collectPhone: Boolean(data.collectPhone),
+    bookingEnabled: Boolean(data.bookingEnabled),
+    domainVerificationStatus:
+      data.domainVerificationStatus === 'verified' || data.domainVerificationStatus === 'failed'
+        ? data.domainVerificationStatus
+        : 'pending',
+    verifiedDomain: data.verifiedDomain ? String(data.verifiedDomain) : '',
+    verifiedAt: data.verifiedAt ? String(data.verifiedAt) : '',
+    totalConversations: Number(data.totalConversations ?? 0),
+    totalMessages: Number(data.totalMessages ?? 0),
+    totalLeadsCaptured: Number(data.totalLeadsCaptured ?? 0),
+    lastActiveAt: toIsoString(data.lastActiveAt),
+    createdAt: toIsoString(data.createdAt),
+    updatedAt: toIsoString(data.updatedAt),
+  };
+}
+
+export async function fetchWebsiteBots(orgId: string): Promise<WebsiteBotConfig[]> {
   const path = `organizations/${orgId}/websiteBots`;
   try {
     const q = query(
       collection(db, 'organizations', orgId, 'websiteBots'),
       where('ownerId', '==', orgId),
-      limit(5)
+      limit(25)
     );
     const snap = await getDocs(q);
-    if (snap.empty) return null;
-    const d = snap.docs[0];
-    const data = d.data();
-    return {
-      id: d.id,
-      ownerId: String(data.ownerId),
-      widgetId: String(data.widgetId),
-      botName: String(data.botName),
-      welcomeMessage: String(data.welcomeMessage),
-      brandColor: String(data.brandColor),
-      businessSummary: String(data.businessSummary ?? ''),
-      faqs: Array.isArray(data.faqs) ? data.faqs : [],
-      allowedDomains: Array.isArray(data.allowedDomains) ? data.allowedDomains : [],
-      enabled: Boolean(data.enabled),
-      includeSoldListings: Boolean(data.includeSoldListings),
-      collectPhone: Boolean(data.collectPhone),
-      bookingEnabled: Boolean(data.bookingEnabled),
-      totalConversations: Number(data.totalConversations ?? 0),
-      totalMessages: Number(data.totalMessages ?? 0),
-      totalLeadsCaptured: Number(data.totalLeadsCaptured ?? 0),
-      lastActiveAt: toIsoString(data.lastActiveAt),
-      createdAt: toIsoString(data.createdAt),
-      updatedAt: toIsoString(data.updatedAt),
-    };
+    return snap.docs.map((d) => mapWebsiteBotDoc({ id: d.id, data: () => d.data() }));
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
+}
+
+export async function fetchWebsiteBot(orgId: string): Promise<WebsiteBotConfig | null> {
+  const bots = await fetchWebsiteBots(orgId);
+  return bots[0] ?? null;
 }
 
 export async function saveWebsiteBotDoc(orgId: string, bot: WebsiteBotConfig): Promise<void> {
@@ -877,8 +948,15 @@ export async function saveWebsiteBotDoc(orgId: string, bot: WebsiteBotConfig): P
     const existing = await getDoc(ref);
     const payload = {
       botName: bot.botName.trim().slice(0, 80),
+      description: (bot.description ?? '').trim().slice(0, 300),
       welcomeMessage: bot.welcomeMessage.trim().slice(0, 500),
       brandColor: /^#[0-9a-fA-F]{6}$/.test(bot.brandColor) ? bot.brandColor : '#111318',
+      avatarUrl: (bot.avatarUrl ?? '').slice(0, 220_000),
+      theme: bot.theme === 'dark' ? 'dark' : 'light',
+      position: bot.position === 'bottom-left' ? 'bottom-left' : 'bottom-right',
+      personality: bot.personality ?? 'professional',
+      aiModel: (bot.aiModel ?? 'openai/gpt-oss-20b').slice(0, 100),
+      temperature: Math.min(1, Math.max(0, Number(bot.temperature ?? 0.2))),
       businessSummary: bot.businessSummary.slice(0, 1200),
       faqs: bot.faqs.slice(0, 20),
       allowedDomains: bot.allowedDomains.slice(0, 15),
@@ -886,6 +964,9 @@ export async function saveWebsiteBotDoc(orgId: string, bot: WebsiteBotConfig): P
       includeSoldListings: Boolean(bot.includeSoldListings),
       collectPhone: Boolean(bot.collectPhone),
       bookingEnabled: Boolean(bot.bookingEnabled),
+      domainVerificationStatus: bot.domainVerificationStatus ?? 'pending',
+      verifiedDomain: (bot.verifiedDomain ?? '').slice(0, 160),
+      verifiedAt: (bot.verifiedAt ?? '').slice(0, 64),
       totalConversations: Math.max(0, Number(bot.totalConversations || 0)),
       totalMessages: Math.max(0, Number(bot.totalMessages || 0)),
       totalLeadsCaptured: Math.max(0, Number(bot.totalLeadsCaptured || 0)),
@@ -896,6 +977,85 @@ export async function saveWebsiteBotDoc(orgId: string, bot: WebsiteBotConfig): P
       await setDoc(ref, {
         ownerId: orgId,
         widgetId: bot.widgetId,
+        ...payload,
+        createdAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(ref, payload);
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function removeWebsiteBotDoc(orgId: string, botId: string): Promise<void> {
+  const safeId = sanitizeId(botId);
+  const path = `organizations/${orgId}/websiteBots/${safeId}`;
+  try {
+    await deleteDoc(doc(db, 'organizations', orgId, 'websiteBots', safeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// ---- PUBLIC VISITOR CONVERSATIONS ----
+export async function fetchVisitorConversations(orgId: string): Promise<VisitorConversation[]> {
+  const path = `organizations/${orgId}/visitorConversations`;
+  try {
+    const q = query(
+      collection(db, 'organizations', orgId, 'visitorConversations'),
+      where('ownerId', '==', orgId),
+      orderBy('updatedAt', 'desc'),
+      limit(100)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        ownerId: String(data.ownerId),
+        widgetId: String(data.widgetId),
+        botName: data.botName ? String(data.botName) : 'Website Assistant',
+        visitorName: String(data.visitorName ?? 'Website Visitor'),
+        visitorEmail: String(data.visitorEmail ?? ''),
+        visitorPhone: data.visitorPhone ? String(data.visitorPhone) : '',
+        visitorDomain: String(data.visitorDomain ?? 'direct'),
+        interestedProperty: data.interestedProperty ? String(data.interestedProperty) : '',
+        leadCaptured: Boolean(data.leadCaptured),
+        messages: Array.isArray(data.messages) ? data.messages : [],
+        createdAt: toIsoString(data.createdAt),
+        updatedAt: toIsoString(data.updatedAt),
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function saveVisitorConversationDoc(
+  orgId: string,
+  conv: VisitorConversation
+): Promise<void> {
+  const safeId = sanitizeId(conv.id);
+  const path = `organizations/${orgId}/visitorConversations/${safeId}`;
+  try {
+    const ref = doc(db, 'organizations', orgId, 'visitorConversations', safeId);
+    const existing = await getDoc(ref);
+    const payload = {
+      botName: (conv.botName ?? 'Website Assistant').slice(0, 80),
+      visitorName: conv.visitorName.slice(0, 120),
+      visitorEmail: conv.visitorEmail.slice(0, 160),
+      visitorPhone: (conv.visitorPhone ?? '').slice(0, 40),
+      visitorDomain: conv.visitorDomain.slice(0, 160),
+      interestedProperty: (conv.interestedProperty ?? '').slice(0, 160),
+      leadCaptured: Boolean(conv.leadCaptured),
+      messages: conv.messages.slice(-60),
+      updatedAt: serverTimestamp(),
+    };
+    if (!existing.exists()) {
+      await setDoc(ref, {
+        ownerId: orgId,
+        widgetId: conv.widgetId.slice(0, 64),
         ...payload,
         createdAt: serverTimestamp(),
       });
