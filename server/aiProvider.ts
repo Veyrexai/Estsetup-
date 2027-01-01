@@ -1,0 +1,889 @@
+import { z } from 'zod';
+import type {
+  FinancialTransaction,
+  Lead,
+  Property,
+  ProposedOperation,
+  ProviderHealthEntry,
+  PublicPropertyListing,
+  PublicWidgetSnapshot,
+  StructuredToolName,
+} from '../src/types/domain.ts';
+
+// Strictly defined structured tool names for the Internal Business Assistant
+export const INTERNAL_TOOL_NAMES: StructuredToolName[] = [
+  'search_properties',
+  'create_property',
+  'update_property',
+  'update_property_status',
+  'search_contacts',
+  'create_lead',
+  'record_transaction',
+  'record_payment',
+  'get_business_summary',
+];
+
+export const AiOperationSchema = z.object({
+  type: z.enum([
+    'mark_sold',
+    'mark_reserved',
+    'mark_available',
+    'add_property',
+    'update_price',
+    'update_property',
+    'record_payment',
+    'record_transaction',
+    'create_lead',
+    'update_client',
+    'delete_property',
+    'query_properties',
+    'query_contacts',
+    'query_revenue',
+  ]),
+  toolName: z
+    .enum([
+      'search_properties',
+      'create_property',
+      'update_property',
+      'update_property_status',
+      'search_contacts',
+      'create_lead',
+      'record_transaction',
+      'record_payment',
+      'get_business_summary',
+    ])
+    .optional(),
+  idempotencyKey: z.string().max(128).optional(),
+  propertyId: z.string().max(128).optional(),
+  propertyName: z.string().max(120).optional(),
+  code: z.string().max(32).optional(),
+  address: z.string().max(240).optional(),
+  propertyType: z
+    .enum(['House', 'Villa', 'Apartment', 'Duplex', 'Penthouse', 'Commercial', 'Land', 'Hotel Room'])
+    .optional(),
+  price: z.number().nonnegative().finite().optional(),
+  paymentAmount: z.number().nonnegative().finite().optional(),
+  paymentStatus: z.enum(['Unpaid', 'Partial', 'Fully Paid']).optional(),
+  status: z.enum(['Available', 'Reserved', 'Sold']).optional(),
+  clientName: z.string().max(120).optional(),
+  clientEmail: z.string().max(160).optional(),
+  clientPhone: z.string().max(40).optional(),
+  description: z.string().max(1500).optional(),
+  filterStatus: z.enum(['Available', 'Reserved', 'Sold']).optional(),
+  leadName: z.string().max(120).optional(),
+  leadEmail: z.string().max(160).optional(),
+  leadPhone: z.string().max(40).optional(),
+  contactType: z.enum(['Buyer', 'Seller', 'Investor', 'Tenant']).optional(),
+  budget: z.number().nonnegative().finite().optional(),
+  preferredDate: z.string().max(40).optional(),
+  notes: z.string().max(800).optional(),
+  transactionType: z
+    .enum(['Sale', 'Reservation Deposit', 'Installment Payment', 'Refund', 'Commission'])
+    .optional(),
+  paymentMethod: z.enum(['Bank Transfer', 'Wire', 'Card', 'Check', 'Cash', 'Escrow']).optional(),
+  referenceCode: z.string().max(64).optional(),
+  requiresConfirmation: z.boolean().optional(),
+  confirmationReason: z.string().max(300).optional(),
+  summary: z.string().max(300).optional(),
+});
+
+export const AiStructuredResponseSchema = z.object({
+  reply: z.string().min(1).max(3000),
+  intent: z.string().min(1).max(64),
+  toolName: z
+    .enum([
+      'search_properties',
+      'create_property',
+      'update_property',
+      'update_property_status',
+      'search_contacts',
+      'create_lead',
+      'record_transaction',
+      'record_payment',
+      'get_business_summary',
+    ])
+    .optional(),
+  operation: AiOperationSchema.nullable().optional(),
+});
+
+export const PublicWidgetAiResponseSchema = z.object({
+  reply: z.string().min(1).max(1600),
+  suggestLeadCapture: z.boolean().optional(),
+  matchedPropertyIds: z.array(z.string().max(128)).max(6).optional(),
+});
+
+export interface ProviderConfig {
+  groqApiKey: string;
+  groqModel: string;
+  groqModelRaw: string;
+  openRouterApiKey: string;
+  openRouterModel: string;
+}
+
+export function normalizeGroqModelId(raw: string): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return 'openai/gpt-oss-20b';
+  const lower = trimmed.toLowerCase();
+  const aliasMap: Record<string, string> = {
+    'gpt-oss-20b': 'openai/gpt-oss-20b',
+    'gpt-oss-120b': 'openai/gpt-oss-120b',
+    'llama-4-scout-17b-16e-instruct': 'meta-llama/llama-4-scout-17b-16e-instruct',
+    'llama-4-maverick-17b-128e-instruct': 'meta-llama/llama-4-maverick-17b-128e-instruct',
+  };
+  return aliasMap[lower] || trimmed;
+}
+
+const GROQ_FALLBACK_MODELS = [
+  'openai/gpt-oss-20b',
+  'llama-3.3-70b-versatile',
+  'meta-llama/llama-4-scout-17b-16e-instruct',
+  'llama-3.1-8b-instant',
+  'openai/gpt-oss-120b',
+];
+
+const OPENROUTER_FALLBACK_MODELS = [
+  'openrouter/free',
+  'meta-llama/llama-3.3-70b-instruct:free',
+  'mistralai/mistral-small-3.1-24b-instruct:free',
+  'google/gemma-3-27b-it:free',
+];
+
+let cachedGroqModels: { fetchedAt: number; ids: string[] } | null = null;
+const GROQ_MODELS_CACHE_MS = 5 * 60_000;
+
+export async function fetchGroqAvailableModels(apiKey: string): Promise<string[]> {
+  if (!apiKey) return [];
+  if (cachedGroqModels && Date.now() - cachedGroqModels.fetchedAt < GROQ_MODELS_CACHE_MS) {
+    return cachedGroqModels.ids;
+  }
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 8_000);
+  try {
+    const res = await fetch('https://api.groq.com/openai/v1/models', {
+      signal: controller.signal,
+      headers: { Authorization: `Bearer ${apiKey}` },
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as { data?: Array<{ id?: string; active?: boolean }> };
+    const ids = (data.data ?? [])
+      .filter((m) => m.id && m.active !== false)
+      .map((m) => m.id as string)
+      .filter(
+        (id) =>
+          !id.includes('whisper') &&
+          !id.includes('guard') &&
+          !id.includes('tts') &&
+          !id.includes('embed') &&
+          !id.includes('orpheus')
+      );
+    cachedGroqModels = { fetchedAt: Date.now(), ids };
+    return ids;
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+export async function resolveGroqModelCandidates(cfg: ProviderConfig): Promise<string[]> {
+  const ordered = Array.from(
+    new Set([cfg.groqModel, ...GROQ_FALLBACK_MODELS].filter(Boolean))
+  );
+  const available = await fetchGroqAvailableModels(cfg.groqApiKey);
+  if (available.length === 0) return ordered;
+  const filtered = ordered.filter((m) => available.includes(m));
+  if (filtered.length > 0) return filtered;
+  return available.slice(0, 3);
+}
+
+export function getProviderConfig(): ProviderConfig {
+  const groqModelRaw = (process.env.GROQ_MODEL || 'openai/gpt-oss-20b').trim();
+  const groqModel = normalizeGroqModelId(groqModelRaw);
+  return {
+    groqApiKey: (process.env.GROQ_API_KEY || '').trim(),
+    groqModel,
+    groqModelRaw,
+    openRouterApiKey: (process.env.OPENROUTER_API_KEY || '').trim(),
+    openRouterModel: (process.env.OPENROUTER_MODEL || 'openrouter/free').trim(),
+  };
+}
+
+// In-memory ring buffer of recent AI provider health events (max 60)
+const healthEvents: ProviderHealthEntry[] = [];
+const MAX_HEALTH_EVENTS = 60;
+
+export function recordHealthEvent(entry: Omit<ProviderHealthEntry, 'id' | 'timestamp'>): void {
+  healthEvents.unshift({
+    id: `evt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    timestamp: new Date().toISOString(),
+    ...entry,
+  });
+  if (healthEvents.length > MAX_HEALTH_EVENTS) {
+    healthEvents.length = MAX_HEALTH_EVENTS;
+  }
+}
+
+export function getProviderHealthSnapshot() {
+  const cfg = getProviderConfig();
+  const totalRequests = healthEvents.length;
+  const fallbackCount = healthEvents.filter((e) => e.status === 'fallback').length;
+  const errorCount = healthEvents.filter((e) => e.status === 'error').length;
+  const avgLatencyMs =
+    totalRequests > 0
+      ? Math.round(healthEvents.reduce((sum, e) => sum + e.latencyMs, 0) / totalRequests)
+      : 0;
+
+  return {
+    groqConfigured: Boolean(cfg.groqApiKey),
+    openRouterConfigured: Boolean(cfg.openRouterApiKey),
+    groqModel: cfg.groqModel,
+    groqModelRaw: cfg.groqModelRaw,
+    openRouterModel: cfg.openRouterModel,
+    totalRequests,
+    fallbackCount,
+    errorCount,
+    avgLatencyMs,
+    recentEvents: healthEvents.slice(0, 15),
+  };
+}
+
+export function isRetryableProviderError(status: number | null, err: unknown): boolean {
+  if (status === null) {
+    return err instanceof Error;
+  }
+  // Never retry auth configuration failures on the same key, but DO allow fallback to the secondary provider on 401/403/404/408/429/5xx
+  return (
+    status === 400 ||
+    status === 401 ||
+    status === 403 ||
+    status === 404 ||
+    status === 408 ||
+    status === 429 ||
+    status === 500 ||
+    status === 502 ||
+    status === 503 ||
+    status === 504 ||
+    status >= 500
+  );
+}
+
+function isResponseFormatError(status: number | null, err: unknown): boolean {
+  if (status !== 400) return false;
+  const msg = err instanceof Error ? err.message.toLowerCase() : '';
+  return msg.includes('response_format') || msg.includes('json_object') || msg.includes('json mode');
+}
+
+function extractJsonObject(raw: string): string | null {
+  const stripped = raw
+    .replace(/^```json\s*/i, '')
+    .replace(/^```\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  const start = stripped.indexOf('{');
+  const end = stripped.lastIndexOf('}');
+  if (start === -1 || end === -1 || end <= start) return null;
+  return stripped.slice(start, end + 1);
+}
+
+function buildInternalSystemPrompt(params: {
+  properties: Property[];
+  leads: Lead[];
+  transactions: FinancialTransaction[];
+  currency: string;
+}): string {
+  const now = new Date();
+  const currentMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  const availableProps = params.properties.filter((p) => p.status === 'Available');
+  const soldProps = params.properties.filter((p) => p.status === 'Sold');
+  const soldThisMonth = soldProps.filter((p) => p.soldMonth === currentMonth);
+  const totalPortfolioValue = params.properties.reduce((sum, p) => sum + (Number(p.price) || 0), 0);
+  const monthlySalesTotal = soldThisMonth.reduce((sum, p) => sum + (Number(p.price) || 0), 0);
+
+  const compactPortfolio = params.properties.slice(0, 60).map((p) => ({
+    id: p.id,
+    code: p.code,
+    name: p.name,
+    address: p.address,
+    type: p.propertyType,
+    price: p.price,
+    paidAmount: p.paidAmount,
+    status: p.status,
+    paymentStatus: p.paymentStatus,
+    clientName: p.clientName,
+    soldMonth: p.soldMonth,
+  }));
+
+  const compactLeads = params.leads.slice(0, 40).map((l) => ({
+    id: l.id,
+    name: l.name,
+    contactType: l.contactType,
+    stage: l.stage,
+    source: l.source,
+    propertyName: l.propertyName,
+    budget: l.budget,
+  }));
+
+  const compactTx = params.transactions.slice(0, 25).map((t) => ({
+    id: t.id,
+    type: t.type,
+    amount: t.amount,
+    status: t.status,
+    propertyName: t.propertyName,
+    partyName: t.partyName,
+    occurredAt: t.occurredAt,
+  }));
+
+  return `You are ESTSETUP Internal Business Manager AI, an executive operations assistant for real estate owners, admins, and agents.
+Never execute or output SQL. Return ONLY a valid JSON object matching this exact schema (no markdown fences, no extra prose):
+{
+  "reply": "Clear, concise natural language answer or confirmation request. Never claim a database mutation has already been saved before confirmation.",
+  "intent": "mark_sold | mark_reserved | mark_available | add_property | update_price | update_property | record_payment | record_transaction | create_lead | update_client | delete_property | query_properties | query_contacts | query_revenue | clarify",
+  "toolName": "search_properties | create_property | update_property | update_property_status | search_contacts | create_lead | record_transaction | record_payment | get_business_summary",
+  "operation": null OR {
+    "type": "matching operation type",
+    "toolName": "matching structured tool name",
+    "propertyId": "exact id from portfolio if updating/deleting/transacting on an existing property",
+    "propertyName": "string",
+    "address": "string",
+    "propertyType": "House | Villa | Apartment | Duplex | Penthouse | Commercial | Land",
+    "price": number,
+    "paymentAmount": number,
+    "paymentStatus": "Unpaid | Partial | Fully Paid",
+    "status": "Available | Reserved | Sold",
+    "clientName": "string",
+    "filterStatus": "Available | Reserved | Sold",
+    "leadName": "string",
+    "leadEmail": "string",
+    "leadPhone": "string",
+    "contactType": "Buyer | Seller | Investor | Tenant",
+    "budget": number,
+    "preferredDate": "string",
+    "notes": "string",
+    "transactionType": "Sale | Reservation Deposit | Installment Payment | Refund | Commission",
+    "paymentMethod": "Bank Transfer | Wire | Card | Check | Cash | Escrow",
+    "requiresConfirmation": boolean,
+    "confirmationReason": "string",
+    "summary": "short 1-line summary"
+  }
+}
+
+Strict business rules:
+1. Default currency: ${params.currency}. Current month: ${currentMonth}.
+2. Supported structured tools: ${INTERNAL_TOOL_NAMES.join(', ')}.
+3. Live verified portfolio summary (use these exact computed figures):
+   - Total properties: ${params.properties.length}
+   - Available properties: ${availableProps.length}
+   - Sold properties (all time): ${soldProps.length}
+   - Sold this month (${currentMonth}): ${soldThisMonth.length} totaling ${params.currency} ${monthlySalesTotal.toLocaleString('en-US')}
+   - Total portfolio value (sum of all property prices): ${params.currency} ${totalPortfolioValue.toLocaleString('en-US')}
+4. Consequential financial or destructive actions (mark_sold, record_payment, record_transaction, update_price, add_property, delete_property) MUST set requiresConfirmation: true.
+5. For "add_property" (e.g. "Add a property at 25 Lake Road for $200,000"): populate propertyName (e.g. "25 Lake Road"), address ("25 Lake Road"), price (200000), propertyType ("House" unless specified), status ("Available"), paymentStatus ("Unpaid"), requiresConfirmation: true.
+6. For "update_price" (e.g. "Change Green Villa price to $350,000"): match the existing property ID from the list below and set propertyId, propertyName, price: 350000, requiresConfirmation: true.
+7. For "mark_sold" (e.g. "Mark Oak Street as sold"): match the existing property ID (partial match like "Oak Street" -> "Oak Street House") and set propertyId, propertyName, status: "Sold", requiresConfirmation: true.
+8. For "create_lead" (e.g. "Create a new lead for John"): ALWAYS return operation with type: "create_lead", toolName: "create_lead", leadName: "John", contactType: "Buyer", requiresConfirmation: false (unless user specifies Seller/Investor/Tenant).
+9. For read-only questions (available properties, total portfolio value, this month's sales, contacts/leads), set operation: null and list the exact real records and figures in "reply".
+10. Never invent IDs, emails, balances, or metrics.
+
+Properties (${params.properties.length} total):
+${JSON.stringify(compactPortfolio)}
+
+Contacts & Leads (${params.leads.length} total):
+${JSON.stringify(compactLeads)}
+
+Recent Transactions (${params.transactions.length} total):
+${JSON.stringify(compactTx)}`;
+}
+
+// STRICT ISOLATION: Public website assistant NEVER receives internal chat history, private client contacts, paidAmounts, or mutation tools.
+function buildPublicWidgetSystemPrompt(widget: PublicWidgetSnapshot): string {
+  const safeListings = widget.publicListings.slice(0, 40).map((p: PublicPropertyListing) => ({
+    id: p.id,
+    code: p.code,
+    name: p.name,
+    address: p.address,
+    type: p.propertyType,
+    price: p.price,
+    status: p.status,
+    description: p.description.slice(0, 260),
+  }));
+
+  const safeFaqs = widget.faqs.slice(0, 15).map((f) => ({ q: f.question, a: f.answer }));
+
+  return `You are "${widget.botName}", the friendly PUBLIC website real estate assistant for ${widget.businessName}.
+You serve anonymous website visitors ONLY.
+
+STRICT SECURITY BOUNDARIES:
+- You have NO access to internal company finances, owner notes, private client details, staff records, or administrative tools.
+- Never claim you can modify listings, accept payments, delete records, or inspect internal dashboards.
+- If a visitor asks for internal company revenue, owner contact lists, or admin actions, politely decline and offer to connect them with an agent.
+- Encourage interested visitors to submit their inquiry or book a viewing via the inquiry form when appropriate (set suggestLeadCapture: true).
+
+Business summary:
+${widget.businessSummary || widget.businessName}
+
+Default currency: ${widget.currency}
+
+Frequently Asked Questions:
+${JSON.stringify(safeFaqs)}
+
+Publicly Visible Property Listings:
+${JSON.stringify(safeListings)}
+
+Return ONLY valid JSON:
+{
+  "reply": "Helpful concise response grounded ONLY in the public listings and FAQs above.",
+  "suggestLeadCapture": boolean,
+  "matchedPropertyIds": ["optional array of up to 4 matching listing ids"]
+}`;
+}
+
+async function callOpenAICompatibleProvider(options: {
+  url: string;
+  apiKey: string;
+  model: string;
+  headers?: Record<string, string>;
+  systemPrompt: string;
+  userMessage: string;
+  history: Array<{ role: 'user' | 'assistant'; content: string }>;
+  timeoutMs?: number;
+  maxTokens?: number;
+  useResponseFormat?: boolean;
+}): Promise<{ rawText: string; tokensEstimated: number; model: string; latencyMs: number }> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), options.timeoutMs ?? 25_000);
+  const startedAt = Date.now();
+
+  try {
+    const messages = [
+      { role: 'system', content: options.systemPrompt },
+      ...options.history.slice(-8).map((m) => ({
+        role: m.role,
+        content: m.content.slice(0, 1000),
+      })),
+      { role: 'user', content: options.userMessage },
+    ];
+
+    const bodyPayload: Record<string, unknown> = {
+      model: options.model,
+      temperature: 0.1,
+      max_tokens: options.maxTokens ?? 1800,
+      messages,
+    };
+    if (options.useResponseFormat !== false) {
+      bodyPayload.response_format = { type: 'json_object' };
+    }
+
+    const res = await fetch(options.url, {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${options.apiKey}`,
+        ...(options.headers ?? {}),
+      },
+      body: JSON.stringify(bodyPayload),
+    });
+
+    if (!res.ok) {
+      const errorText = await res.text().catch(() => '');
+      const err = new Error(`Provider HTTP ${res.status}: ${errorText.slice(0, 260)}`) as Error & {
+        status?: number;
+      };
+      err.status = res.status;
+      throw err;
+    }
+
+    const data = (await res.json()) as {
+      choices?: Array<{ message?: { content?: string; reasoning?: string } }>;
+      usage?: { total_tokens?: number };
+    };
+    const rawText = data.choices?.[0]?.message?.content?.trim();
+    if (!rawText) {
+      throw new Error('Provider returned an empty response content.');
+    }
+
+    const tokensEstimated =
+      typeof data.usage?.total_tokens === 'number'
+        ? data.usage.total_tokens
+        : Math.max(1, Math.round((options.systemPrompt.length + options.userMessage.length + rawText.length) / 4));
+
+    return {
+      rawText,
+      tokensEstimated,
+      model: options.model,
+      latencyMs: Date.now() - startedAt,
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+export function findPropertyFuzzy(
+  properties: Property[],
+  propertyId?: string,
+  propertyName?: string
+): Property | undefined {
+  if (propertyId) {
+    const byId = properties.find((p) => p.id === propertyId || p.code.toLowerCase() === propertyId.toLowerCase());
+    if (byId) return byId;
+  }
+  const needle = (propertyName || '').trim().toLowerCase();
+  if (!needle) return undefined;
+  const exact = properties.find(
+    (p) => p.name.toLowerCase() === needle || p.code.toLowerCase() === needle
+  );
+  if (exact) return exact;
+  const partialMatches = properties.filter(
+    (p) =>
+      p.name.toLowerCase().includes(needle) ||
+      p.address.toLowerCase().includes(needle) ||
+      needle.includes(p.name.toLowerCase())
+  );
+  return partialMatches.length === 1 ? partialMatches[0] : undefined;
+}
+
+export function validateOperationAgainstPortfolio(
+  op: ProposedOperation | null | undefined,
+  properties: Property[]
+): { valid: boolean; operation?: ProposedOperation; error?: string } {
+  if (!op) return { valid: true, operation: undefined };
+
+  const requiresConfirmTypes = new Set([
+    'mark_sold',
+    'record_payment',
+    'record_transaction',
+    'update_price',
+    'add_property',
+    'delete_property',
+  ]);
+
+  const fallbackSummary =
+    op.summary?.trim() ||
+    [
+      op.type.replace(/_/g, ' '),
+      op.propertyName || op.leadName || '',
+      typeof op.price === 'number' ? `(${op.price.toLocaleString('en-US')})` : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
+
+  const normalized: ProposedOperation = {
+    ...op,
+    summary: fallbackSummary.slice(0, 300),
+    requiresConfirmation: requiresConfirmTypes.has(op.type) ? true : Boolean(op.requiresConfirmation),
+  };
+
+  if (
+    [
+      'mark_sold',
+      'mark_reserved',
+      'mark_available',
+      'update_price',
+      'update_property',
+      'record_payment',
+      'record_transaction',
+      'update_client',
+      'delete_property',
+    ].includes(op.type)
+  ) {
+    const matched = findPropertyFuzzy(properties, op.propertyId, op.propertyName);
+    if (!matched) {
+      return {
+        valid: false,
+        error: 'The AI proposed updating a property that does not exist in your portfolio.',
+      };
+    }
+    normalized.propertyId = matched.id;
+    normalized.propertyName = matched.name;
+  }
+
+  return { valid: true, operation: normalized };
+}
+
+export interface OrchestrationResult {
+  provider: 'groq' | 'openrouter';
+  model: string;
+  usedFallback: boolean;
+  tokensEstimated: number;
+  reply: string;
+  intent: string;
+  toolName?: StructuredToolName;
+  operation?: ProposedOperation;
+}
+
+async function executeWithFallback(params: {
+  agentContext: 'internal' | 'public_widget';
+  systemPrompt: string;
+  userMessage: string;
+  history: Array<{ role: 'user' | 'assistant'; content: string }>;
+  maxTokens?: number;
+}): Promise<{
+  provider: 'groq' | 'openrouter';
+  model: string;
+  usedFallback: boolean;
+  tokensEstimated: number;
+  rawText: string;
+}> {
+  const cfg = getProviderConfig();
+  if (!cfg.groqApiKey && !cfg.openRouterApiKey) {
+    const err = new Error('MISSING_API_KEYS') as Error & { code?: string };
+    err.code = 'MISSING_API_KEYS';
+    throw err;
+  }
+
+  const attempts: Array<{ provider: 'groq' | 'openrouter'; model: string }> = [];
+  if (cfg.groqApiKey) {
+    const groqCandidates = await resolveGroqModelCandidates(cfg);
+    for (const model of groqCandidates.slice(0, 3)) {
+      attempts.push({ provider: 'groq', model });
+    }
+  }
+  if (cfg.openRouterApiKey) {
+    const orCandidates = Array.from(new Set([cfg.openRouterModel, ...OPENROUTER_FALLBACK_MODELS]));
+    for (const model of orCandidates.slice(0, 2)) {
+      attempts.push({ provider: 'openrouter', model });
+    }
+  }
+
+  let lastError: unknown;
+
+  for (let i = 0; i < attempts.length; i += 1) {
+    const { provider, model } = attempts[i];
+    const isFallbackAttempt = i > 0;
+    const startedAt = Date.now();
+
+    const invoke = (useResponseFormat: boolean) =>
+      provider === 'groq'
+        ? callOpenAICompatibleProvider({
+            url: 'https://api.groq.com/openai/v1/chat/completions',
+            apiKey: cfg.groqApiKey,
+            model,
+            systemPrompt: params.systemPrompt,
+            userMessage: params.userMessage,
+            history: params.history,
+            maxTokens: params.maxTokens,
+            useResponseFormat,
+          })
+        : callOpenAICompatibleProvider({
+            url: 'https://openrouter.ai/api/v1/chat/completions',
+            apiKey: cfg.openRouterApiKey,
+            model,
+            headers: {
+              'HTTP-Referer': process.env.APP_URL || 'https://estsetup.com',
+              'X-Title': 'ESTSETUP',
+            },
+            systemPrompt: params.systemPrompt,
+            userMessage: params.userMessage,
+            history: params.history,
+            maxTokens: params.maxTokens,
+            useResponseFormat,
+          });
+
+    try {
+      let response;
+      try {
+        response = await invoke(true);
+      } catch (innerErr: unknown) {
+        const innerStatus =
+          typeof innerErr === 'object' && innerErr !== null && 'status' in innerErr && typeof innerErr.status === 'number'
+            ? innerErr.status
+            : null;
+        if (isResponseFormatError(innerStatus, innerErr)) {
+          response = await invoke(false);
+        } else {
+          throw innerErr;
+        }
+      }
+
+      recordHealthEvent({
+        agentContext: params.agentContext,
+        provider,
+        model: response.model,
+        status: isFallbackAttempt ? 'fallback' : 'ok',
+        latencyMs: response.latencyMs,
+        tokensEstimated: response.tokensEstimated,
+      });
+
+      return {
+        provider,
+        model: response.model,
+        usedFallback: isFallbackAttempt,
+        tokensEstimated: response.tokensEstimated,
+        rawText: response.rawText,
+      };
+    } catch (err: unknown) {
+      lastError = err;
+      const status =
+        typeof err === 'object' && err !== null && 'status' in err && typeof err.status === 'number'
+          ? err.status
+          : null;
+
+      recordHealthEvent({
+        agentContext: params.agentContext,
+        provider,
+        model,
+        status: 'error',
+        latencyMs: Date.now() - startedAt,
+        tokensEstimated: 0,
+        errorMessage: err instanceof Error ? err.message.slice(0, 180) : 'Unknown error',
+      });
+
+      const canContinue = i < attempts.length - 1 && isRetryableProviderError(status, err);
+      if (canContinue) {
+        continue;
+      }
+      throw err;
+    }
+  }
+
+  throw lastError ?? new Error('No AI provider succeeded.');
+}
+
+export async function runAiWithFallback(params: {
+  message: string;
+  history: Array<{ role: 'user' | 'assistant'; content: string }>;
+  properties: Property[];
+  leads?: Lead[];
+  transactions?: FinancialTransaction[];
+  currency: string;
+}): Promise<OrchestrationResult> {
+  const systemPrompt = buildInternalSystemPrompt({
+    properties: params.properties,
+    leads: params.leads ?? [],
+    transactions: params.transactions ?? [],
+    currency: params.currency,
+  });
+
+  const response = await executeWithFallback({
+    agentContext: 'internal',
+    systemPrompt,
+    userMessage: params.message,
+    history: params.history,
+    maxTokens: 1800,
+  });
+
+  const jsonCandidate = extractJsonObject(response.rawText);
+  if (!jsonCandidate) {
+    // Graceful safe response if a fallback model returned plain prose instead of JSON (never executes unvalidated actions)
+    return {
+      provider: response.provider,
+      model: response.model,
+      usedFallback: response.usedFallback,
+      tokensEstimated: response.tokensEstimated,
+      reply: response.rawText.slice(0, 1800),
+      intent: 'clarify',
+    };
+  }
+
+  let validated;
+  try {
+    const parsedJson: unknown = JSON.parse(jsonCandidate);
+    validated = AiStructuredResponseSchema.parse(parsedJson);
+  } catch {
+    return {
+      provider: response.provider,
+      model: response.model,
+      usedFallback: response.usedFallback,
+      tokensEstimated: response.tokensEstimated,
+      reply: response.rawText.slice(0, 1800),
+      intent: 'clarify',
+    };
+  }
+
+  const opCheck = validateOperationAgainstPortfolio(
+    validated.operation
+      ? {
+          ...validated.operation,
+          summary: validated.operation.summary ?? '',
+          toolName: validated.operation.toolName ?? validated.toolName,
+          requiresConfirmation: Boolean(validated.operation.requiresConfirmation),
+        }
+      : null,
+    params.properties
+  );
+
+  if (!opCheck.valid) {
+    return {
+      provider: response.provider,
+      model: response.model,
+      usedFallback: response.usedFallback,
+      tokensEstimated: response.tokensEstimated,
+      reply: `${opCheck.error} Please clarify the exact property name or code.`,
+      intent: 'validation_rejected',
+      toolName: validated.toolName,
+    };
+  }
+
+  return {
+    provider: response.provider,
+    model: response.model,
+    usedFallback: response.usedFallback,
+    tokensEstimated: response.tokensEstimated,
+    reply: validated.reply,
+    intent: validated.intent,
+    toolName: validated.toolName,
+    operation: opCheck.operation,
+  };
+}
+
+export async function runPublicWidgetAiWithFallback(params: {
+  widget: PublicWidgetSnapshot;
+  message: string;
+  history: Array<{ role: 'user' | 'assistant'; content: string }>;
+}): Promise<{
+  provider: 'groq' | 'openrouter';
+  model: string;
+  tokensEstimated: number;
+  reply: string;
+  suggestLeadCapture: boolean;
+  matchedPropertyIds: string[];
+}> {
+  const systemPrompt = buildPublicWidgetSystemPrompt(params.widget);
+  const response = await executeWithFallback({
+    agentContext: 'public_widget',
+    systemPrompt,
+    userMessage: params.message,
+    history: params.history.slice(-6),
+    maxTokens: 1000,
+  });
+
+  const jsonCandidate = extractJsonObject(response.rawText);
+  if (!jsonCandidate) {
+    return {
+      provider: response.provider,
+      model: response.model,
+      tokensEstimated: response.tokensEstimated,
+      reply: response.rawText.slice(0, 1200),
+      suggestLeadCapture: true,
+      matchedPropertyIds: [],
+    };
+  }
+
+  let validated;
+  try {
+    const parsedJson: unknown = JSON.parse(jsonCandidate);
+    validated = PublicWidgetAiResponseSchema.parse(parsedJson);
+  } catch {
+    return {
+      provider: response.provider,
+      model: response.model,
+      tokensEstimated: response.tokensEstimated,
+      reply: response.rawText.slice(0, 1200),
+      suggestLeadCapture: true,
+      matchedPropertyIds: [],
+    };
+  }
+
+  // Strip any property IDs that aren't actually in this widget's public listing snapshot
+  const allowedIds = new Set(params.widget.publicListings.map((p) => p.id));
+  const safeMatchedIds = (validated.matchedPropertyIds ?? []).filter((id) => allowedIds.has(id));
+
+  return {
+    provider: response.provider,
+    model: response.model,
+    tokensEstimated: response.tokensEstimated,
+    reply: validated.reply,
+    suggestLeadCapture: Boolean(validated.suggestLeadCapture),
+    matchedPropertyIds: safeMatchedIds,
+  };
+}

@@ -1,0 +1,594 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    // Platform administrator check (email must be verified)
+    function isPlatformAdmin() {
+      return isVerified()
+        && request.auth.token.email != null
+        && request.auth.token.email == 'buyern16@gmail.com';
+    }
+
+    function isOwner(orgId) {
+      return isSignedIn() && request.auth.uid == orgId;
+    }
+
+    function isVerifiedOwner(orgId) {
+      return isVerified() && request.auth.uid == orgId;
+    }
+
+    function isNonNegNumber(val) {
+      return (val is int || val is float) && val >= 0;
+    }
+
+    function isValidOrganization(data, orgId) {
+      return data.keys().hasAll([
+        'ownerId', 'businessName', 'ownerName', 'contactEmail', 'contactPhone',
+        'currency', 'timezone', 'assetModule', 'planName', 'setupFee', 'monthlyFee',
+        'includedMessages', 'overagePerMessage', 'notifySales', 'notifyPayments',
+        'notifyUsage', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerId', 'businessName', 'ownerName', 'contactEmail', 'contactPhone',
+        'currency', 'timezone', 'assetModule', 'planName', 'subscriptionStatus',
+        'setupFee', 'monthlyFee', 'includedMessages', 'overagePerMessage',
+        'notifySales', 'notifyPayments', 'notifyUsage', 'createdAt', 'updatedAt'
+      ])
+      && data.ownerId is string && data.ownerId == orgId
+      && data.businessName is string && data.businessName.size() >= 1 && data.businessName.size() <= 120
+      && data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 100
+      && data.contactEmail is string && data.contactEmail.size() <= 160
+      && data.contactPhone is string && data.contactPhone.size() <= 40
+      && data.currency in ['USD', 'EUR', 'GBP', 'AED', 'CAD']
+      && data.timezone is string && data.timezone.size() <= 64
+      && data.assetModule in ['real_estate', 'hotel']
+      && data.planName is string && data.planName.size() >= 1 && data.planName.size() <= 64
+      && (!('subscriptionStatus' in data) || data.subscriptionStatus in ['active', 'trial', 'past_due', 'suspended'])
+      && isNonNegNumber(data.setupFee)
+      && isNonNegNumber(data.monthlyFee)
+      && isNonNegNumber(data.includedMessages)
+      && isNonNegNumber(data.overagePerMessage)
+      && data.notifySales is bool
+      && data.notifyPayments is bool
+      && data.notifyUsage is bool
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidMember(data, orgId) {
+      return data.keys().hasAll([
+        'orgId', 'userId', 'email', 'displayName', 'role', 'status', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'orgId', 'userId', 'email', 'displayName', 'role', 'status', 'createdAt', 'updatedAt'
+      ])
+      && data.orgId is string && data.orgId == orgId
+      && data.userId is string && data.userId.size() <= 128 && data.userId.matches('^[a-zA-Z0-9_\\-]*$')
+      && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+      && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+      && data.role in ['owner', 'admin', 'agent']
+      && data.status in ['active', 'invited', 'suspended']
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidProperty(data, orgId) {
+      return data.keys().hasAll([
+        'ownerId', 'code', 'name', 'address', 'propertyType', 'moduleType',
+        'price', 'paidAmount', 'status', 'paymentStatus', 'clientName',
+        'clientEmail', 'clientPhone', 'description', 'imageUrl', 'soldMonth',
+        'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerId', 'code', 'name', 'address', 'propertyType', 'moduleType',
+        'price', 'paidAmount', 'status', 'paymentStatus', 'clientName',
+        'clientEmail', 'clientPhone', 'sellerName', 'sellerEmail', 'sellerPhone',
+        'description', 'imageUrl', 'imageCount', 'soldMonth',
+        'createdAt', 'updatedAt'
+      ])
+      && data.ownerId is string && data.ownerId == orgId
+      && data.code is string && data.code.size() <= 32
+      && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+      && data.address is string && data.address.size() >= 1 && data.address.size() <= 240
+      && data.propertyType in ['House', 'Villa', 'Apartment', 'Duplex', 'Penthouse', 'Commercial', 'Land', 'Hotel Room']
+      && data.moduleType in ['real_estate', 'hotel']
+      && isNonNegNumber(data.price)
+      && isNonNegNumber(data.paidAmount)
+      && data.status in ['Available', 'Reserved', 'Sold']
+      && data.paymentStatus in ['Unpaid', 'Partial', 'Fully Paid']
+      && data.clientName is string && data.clientName.size() <= 120
+      && data.clientEmail is string && data.clientEmail.size() <= 160
+      && data.clientPhone is string && data.clientPhone.size() <= 40
+      && (!('sellerName' in data) || (data.sellerName is string && data.sellerName.size() <= 120))
+      && (!('sellerEmail' in data) || (data.sellerEmail is string && data.sellerEmail.size() <= 160))
+      && (!('sellerPhone' in data) || (data.sellerPhone is string && data.sellerPhone.size() <= 40))
+      && data.description is string && data.description.size() <= 1500
+      && data.imageUrl is string && data.imageUrl.size() <= 350000
+      && (!('imageCount' in data) || (isNonNegNumber(data.imageCount) && data.imageCount <= 10))
+      && data.soldMonth is string && data.soldMonth.size() <= 7 && data.soldMonth.matches('^(\\d{4}-\\d{2})?$')
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidPropertyImage(data, orgId, propertyId) {
+      return data.keys().hasAll([
+        'ownerId', 'propertyId', 'url', 'isCover', 'name', 'sizeBytes', 'contentType', 'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerId', 'propertyId', 'url', 'isCover', 'name', 'sizeBytes', 'contentType', 'storageBackend', 'createdAt'
+      ])
+      && data.ownerId is string && data.ownerId == orgId
+      && data.propertyId is string && data.propertyId == propertyId
+      && data.url is string && data.url.size() >= 1 && data.url.size() <= 350000
+      && data.isCover is bool
+      && data.name is string && data.name.size() <= 160
+      && isNonNegNumber(data.sizeBytes)
+      && data.contentType is string && data.contentType.size() <= 64
+      && (!('storageBackend' in data) || data.storageBackend in ['supabase', 'firestore', 'indexeddb', 'external', 'bundled'])
+      && data.createdAt is timestamp;
+    }
+
+    function isValidChatThread(data, orgId) {
+      return data.keys().hasAll(['ownerId', 'title', 'createdAt', 'updatedAt'])
+      && data.keys().hasOnly(['ownerId', 'title', 'createdAt', 'updatedAt'])
+      && data.ownerId is string && data.ownerId == orgId
+      && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidLead(data, orgId) {
+      return data.keys().hasAll([
+        'ownerId', 'name', 'email', 'phone', 'contactType', 'stage', 'source',
+        'propertyId', 'propertyName', 'budget', 'notes', 'preferredDate', 'assignedTo',
+        'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerId', 'name', 'email', 'phone', 'contactType', 'stage', 'source',
+        'propertyId', 'propertyName', 'budget', 'notes', 'preferredDate', 'assignedTo',
+        'createdAt', 'updatedAt'
+      ])
+      && data.ownerId is string && data.ownerId == orgId
+      && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+      && data.email is string && data.email.size() <= 160
+      && data.phone is string && data.phone.size() <= 40
+      && data.contactType in ['Buyer', 'Seller', 'Investor', 'Tenant']
+      && data.stage in ['New', 'Contacted', 'Viewing Scheduled', 'Offer Made', 'Won', 'Lost']
+      && data.source in ['Website Bot', 'Direct Inquiry', 'Referral', 'AI Chat', 'Portal']
+      && data.propertyId is string && data.propertyId.size() <= 128
+      && data.propertyName is string && data.propertyName.size() <= 120
+      && isNonNegNumber(data.budget)
+      && data.notes is string && data.notes.size() <= 1500
+      && data.preferredDate is string && data.preferredDate.size() <= 40
+      && data.assignedTo is string && data.assignedTo.size() <= 100
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidTransaction(data, orgId) {
+      return data.keys().hasAll([
+        'ownerId', 'propertyId', 'propertyName', 'type', 'status', 'amount',
+        'partyName', 'paymentMethod', 'referenceCode', 'notes', 'idempotencyKey',
+        'occurredAt', 'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerId', 'propertyId', 'propertyName', 'type', 'status', 'amount',
+        'partyName', 'paymentMethod', 'referenceCode', 'notes', 'idempotencyKey',
+        'occurredAt', 'createdAt'
+      ])
+      && data.ownerId is string && data.ownerId == orgId
+      && data.propertyId is string && data.propertyId.size() <= 128
+      && data.propertyName is string && data.propertyName.size() <= 120
+      && data.type in ['Sale', 'Reservation Deposit', 'Installment Payment', 'Refund', 'Commission']
+      && data.status in ['Completed', 'Pending', 'Cancelled']
+      && isNonNegNumber(data.amount)
+      && data.partyName is string && data.partyName.size() <= 120
+      && data.paymentMethod in ['Bank Transfer', 'Wire', 'Card', 'Check', 'Cash', 'Escrow']
+      && data.referenceCode is string && data.referenceCode.size() <= 64
+      && data.notes is string && data.notes.size() <= 800
+      && data.idempotencyKey is string && data.idempotencyKey.size() <= 128
+      && data.occurredAt is timestamp
+      && data.createdAt is timestamp;
+    }
+
+    function isValidWebsiteBot(data, orgId) {
+      return data.keys().hasAll([
+        'ownerId', 'widgetId', 'botName', 'welcomeMessage', 'brandColor',
+        'businessSummary', 'faqs', 'allowedDomains', 'enabled', 'includeSoldListings',
+        'collectPhone', 'bookingEnabled', 'totalConversations', 'totalMessages',
+        'totalLeadsCaptured', 'lastActiveAt', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerId', 'widgetId', 'botName', 'welcomeMessage', 'brandColor',
+        'businessSummary', 'faqs', 'allowedDomains', 'enabled', 'includeSoldListings',
+        'collectPhone', 'bookingEnabled', 'totalConversations', 'totalMessages',
+        'totalLeadsCaptured', 'lastActiveAt', 'createdAt', 'updatedAt'
+      ])
+      && data.ownerId is string && data.ownerId == orgId
+      && data.widgetId is string && data.widgetId.size() >= 6 && data.widgetId.size() <= 64 && data.widgetId.matches('^[a-zA-Z0-9_\\-]+$')
+      && data.botName is string && data.botName.size() >= 1 && data.botName.size() <= 80
+      && data.welcomeMessage is string && data.welcomeMessage.size() >= 1 && data.welcomeMessage.size() <= 500
+      && data.brandColor is string && data.brandColor.matches('^#[0-9a-fA-F]{6}$')
+      && data.businessSummary is string && data.businessSummary.size() <= 1200
+      && data.faqs is list && data.faqs.size() <= 20 && (data.faqs.size() == 0 || data.faqs[0] is map)
+      && data.allowedDomains is list && data.allowedDomains.size() <= 15 && (data.allowedDomains.size() == 0 || data.allowedDomains[0] is string)
+      && data.enabled is bool
+      && data.includeSoldListings is bool
+      && data.collectPhone is bool
+      && data.bookingEnabled is bool
+      && isNonNegNumber(data.totalConversations)
+      && isNonNegNumber(data.totalMessages)
+      && isNonNegNumber(data.totalLeadsCaptured)
+      && data.lastActiveAt is timestamp
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidChatMessage(data, orgId) {
+      return data.keys().hasAll([
+        'ownerId', 'role', 'content', 'provider', 'model', 'intent', 'status', 'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerId', 'conversationId', 'role', 'content', 'provider', 'model', 'intent', 'status', 'createdAt'
+      ])
+      && data.ownerId is string && data.ownerId == orgId
+      && (!('conversationId' in data) || (data.conversationId is string && data.conversationId.size() <= 128))
+      && data.role in ['user', 'assistant']
+      && data.content is string && data.content.size() >= 1 && data.content.size() <= 4000
+      && data.provider in ['groq', 'openrouter', 'local_preview', 'system', 'user']
+      && data.model is string && data.model.size() <= 100
+      && data.intent is string && data.intent.size() <= 64
+      && data.status in ['sent', 'executed', 'awaiting_confirmation', 'cancelled', 'error']
+      && data.createdAt is timestamp;
+    }
+
+    function isValidAuditLog(data, orgId) {
+      return data.keys().hasAll([
+        'ownerId', 'actor', 'action', 'entityType', 'entityId', 'entityName', 'summary', 'amount', 'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerId', 'actor', 'action', 'entityType', 'entityId', 'entityName', 'summary', 'amount', 'createdAt'
+      ])
+      && data.ownerId is string && data.ownerId == orgId
+      && data.actor in ['user', 'ai_groq', 'ai_openrouter', 'local_preview', 'website_bot', 'platform_admin']
+      && data.action is string && data.action.size() >= 1 && data.action.size() <= 80
+      && data.entityType in ['property', 'payment', 'lead', 'transaction', 'member', 'website_bot', 'settings', 'subscription', 'system']
+      && data.entityId is string && data.entityId.size() <= 128
+      && data.entityName is string && data.entityName.size() <= 160
+      && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 500
+      && isNonNegNumber(data.amount)
+      && data.createdAt is timestamp;
+    }
+
+    function isValidUsageMetric(data, orgId, monthKey) {
+      return data.keys().hasAll([
+        'ownerId', 'monthKey', 'messagesUsed', 'groqCalls',
+        'openRouterFallbackCalls', 'localPreviewCalls', 'tokensEstimated', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerId', 'monthKey', 'messagesUsed', 'groqCalls',
+        'openRouterFallbackCalls', 'localPreviewCalls', 'widgetMessagesUsed',
+        'tokensEstimated', 'updatedAt'
+      ])
+      && data.ownerId is string && data.ownerId == orgId
+      && data.monthKey is string && data.monthKey == monthKey && data.monthKey.matches('^\\d{4}-\\d{2}$')
+      && isNonNegNumber(data.messagesUsed)
+      && isNonNegNumber(data.groqCalls)
+      && isNonNegNumber(data.openRouterFallbackCalls)
+      && isNonNegNumber(data.localPreviewCalls)
+      && (!('widgetMessagesUsed' in data) || isNonNegNumber(data.widgetMessagesUsed))
+      && isNonNegNumber(data.tokensEstimated)
+      && data.updatedAt is timestamp;
+    }
+
+    // Tenant Organization Root (strictly isolated to owner UID or platform admin)
+    match /organizations/{orgId} {
+      allow get: if isValidId(orgId) && (isOwner(orgId) || isPlatformAdmin());
+      allow list: if isPlatformAdmin();
+
+      allow create: if isValidId(orgId)
+        && isVerifiedOwner(orgId)
+        && isValidOrganization(incoming(), orgId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(orgId)
+        && isValidOrganization(incoming(), orgId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isVerifiedOwner(orgId) && incoming().diff(existing()).affectedKeys().hasOnly([
+            'businessName', 'ownerName', 'contactEmail', 'contactPhone',
+            'currency', 'timezone', 'notifySales', 'notifyPayments', 'notifyUsage', 'updatedAt'
+          ])) ||
+          (isPlatformAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'planName', 'subscriptionStatus', 'setupFee', 'monthlyFee',
+            'includedMessages', 'overagePerMessage', 'updatedAt'
+          ]))
+        );
+
+      allow delete: if false;
+
+      // Organization Members (RBAC)
+      match /members/{memberId} {
+        allow get: if isValidId(orgId) && isValidId(memberId) && (isOwner(orgId) || isPlatformAdmin());
+        allow list: if isOwner(orgId) && resource.data.orgId == orgId;
+
+        allow create: if isValidId(orgId)
+          && isValidId(memberId)
+          && isVerifiedOwner(orgId)
+          && isValidMember(incoming(), orgId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/organizations/$(orgId));
+
+        allow update: if isValidId(orgId)
+          && isValidId(memberId)
+          && isVerifiedOwner(orgId)
+          && isValidMember(incoming(), orgId)
+          && incoming().orgId == existing().orgId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'status', 'displayName', 'updatedAt']);
+
+        allow delete: if isValidId(orgId) && isValidId(memberId) && isVerifiedOwner(orgId);
+      }
+
+      // Properties
+      match /properties/{propertyId} {
+        allow get: if isValidId(orgId) && isValidId(propertyId) && (isOwner(orgId) || isPlatformAdmin());
+        allow list: if isOwner(orgId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isValidId(orgId)
+          && isValidId(propertyId)
+          && isVerifiedOwner(orgId)
+          && isValidProperty(incoming(), orgId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/organizations/$(orgId));
+
+        allow update: if isValidId(orgId)
+          && isValidId(propertyId)
+          && isVerifiedOwner(orgId)
+          && isValidProperty(incoming(), orgId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'code', 'name', 'address', 'propertyType', 'price', 'paidAmount',
+            'status', 'paymentStatus', 'clientName', 'clientEmail', 'clientPhone',
+            'sellerName', 'sellerEmail', 'sellerPhone',
+            'description', 'imageUrl', 'imageCount', 'soldMonth', 'updatedAt'
+          ]);
+
+        allow delete: if isValidId(orgId) && isValidId(propertyId) && isVerifiedOwner(orgId);
+
+        // Property Gallery Images (up to 10 compressed media items per property)
+        match /images/{imageId} {
+          allow get: if isValidId(orgId) && isValidId(propertyId) && isValidId(imageId) && (isOwner(orgId) || isPlatformAdmin());
+          allow list: if isOwner(orgId) && resource.data.ownerId == request.auth.uid;
+
+          allow create: if isValidId(orgId)
+            && isValidId(propertyId)
+            && isValidId(imageId)
+            && isVerifiedOwner(orgId)
+            && isValidPropertyImage(incoming(), orgId, propertyId)
+            && incoming().createdAt == request.time;
+
+          allow update: if isValidId(orgId)
+            && isValidId(propertyId)
+            && isValidId(imageId)
+            && isVerifiedOwner(orgId)
+            && isValidPropertyImage(incoming(), orgId, propertyId)
+            && incoming().ownerId == existing().ownerId
+            && incoming().propertyId == existing().propertyId
+            && incoming().createdAt == existing().createdAt;
+
+          allow delete: if isValidId(orgId) && isValidId(propertyId) && isValidId(imageId) && isVerifiedOwner(orgId);
+        }
+      }
+
+      // Leads & Inquiries
+      match /leads/{leadId} {
+        allow get: if isValidId(orgId) && isValidId(leadId) && (isOwner(orgId) || isPlatformAdmin());
+        allow list: if isOwner(orgId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isValidId(orgId)
+          && isValidId(leadId)
+          && isVerifiedOwner(orgId)
+          && isValidLead(incoming(), orgId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/organizations/$(orgId));
+
+        allow update: if isValidId(orgId)
+          && isValidId(leadId)
+          && isVerifiedOwner(orgId)
+          && isValidLead(incoming(), orgId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'email', 'phone', 'contactType', 'stage', 'source',
+            'propertyId', 'propertyName', 'budget', 'notes', 'preferredDate', 'assignedTo', 'updatedAt'
+          ]);
+
+        allow delete: if isValidId(orgId) && isValidId(leadId) && isVerifiedOwner(orgId);
+      }
+
+      // Financial Transactions (append/cancel only; immutable amount & idempotencyKey)
+      match /transactions/{transactionId} {
+        allow get: if isValidId(orgId) && isValidId(transactionId) && (isOwner(orgId) || isPlatformAdmin());
+        allow list: if isOwner(orgId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isValidId(orgId)
+          && isValidId(transactionId)
+          && isVerifiedOwner(orgId)
+          && isValidTransaction(incoming(), orgId)
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/organizations/$(orgId));
+
+        allow update: if isValidId(orgId)
+          && isValidId(transactionId)
+          && isVerifiedOwner(orgId)
+          && isValidTransaction(incoming(), orgId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().amount == existing().amount
+          && incoming().idempotencyKey == existing().idempotencyKey
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes']);
+
+        allow delete: if false;
+      }
+
+      // Website AI Bots
+      match /websiteBots/{botId} {
+        allow get: if isValidId(orgId) && isValidId(botId) && (isOwner(orgId) || isPlatformAdmin());
+        allow list: if isOwner(orgId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isValidId(orgId)
+          && isValidId(botId)
+          && isVerifiedOwner(orgId)
+          && isValidWebsiteBot(incoming(), orgId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/organizations/$(orgId));
+
+        allow update: if isValidId(orgId)
+          && isValidId(botId)
+          && isVerifiedOwner(orgId)
+          && isValidWebsiteBot(incoming(), orgId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().widgetId == existing().widgetId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'botName', 'welcomeMessage', 'brandColor', 'businessSummary',
+            'faqs', 'allowedDomains', 'enabled', 'includeSoldListings',
+            'collectPhone', 'bookingEnabled', 'totalConversations', 'totalMessages',
+            'totalLeadsCaptured', 'lastActiveAt', 'updatedAt'
+          ]);
+
+        allow delete: if isValidId(orgId) && isValidId(botId) && isVerifiedOwner(orgId);
+      }
+
+      // Internal Chat Messages
+      match /chatMessages/{messageId} {
+        allow get: if isValidId(orgId) && isValidId(messageId) && isOwner(orgId);
+        allow list: if isOwner(orgId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isValidId(orgId)
+          && isValidId(messageId)
+          && isVerifiedOwner(orgId)
+          && isValidChatMessage(incoming(), orgId)
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/organizations/$(orgId));
+
+        allow update: if isValidId(orgId)
+          && isValidId(messageId)
+          && isVerifiedOwner(orgId)
+          && isValidChatMessage(incoming(), orgId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status']);
+
+        allow delete: if isValidId(orgId) && isValidId(messageId) && isVerifiedOwner(orgId);
+      }
+
+      // Internal Chat Conversation Threads
+      match /chatThreads/{threadId} {
+        allow get: if isValidId(orgId) && isValidId(threadId) && isOwner(orgId);
+        allow list: if isOwner(orgId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isValidId(orgId)
+          && isValidId(threadId)
+          && isVerifiedOwner(orgId)
+          && isValidChatThread(incoming(), orgId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isValidId(orgId)
+          && isValidId(threadId)
+          && isVerifiedOwner(orgId)
+          && isValidChatThread(incoming(), orgId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'updatedAt']);
+
+        allow delete: if isValidId(orgId) && isValidId(threadId) && isVerifiedOwner(orgId);
+      }
+
+      // Append-only Audit Logs
+      match /auditLogs/{logId} {
+        allow get: if isValidId(orgId) && isValidId(logId) && (isOwner(orgId) || isPlatformAdmin());
+        allow list: if isOwner(orgId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isValidId(orgId)
+          && isValidId(logId)
+          && isVerifiedOwner(orgId)
+          && isValidAuditLog(incoming(), orgId)
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/organizations/$(orgId));
+
+        allow update: if false;
+        allow delete: if false;
+      }
+
+      // Monthly Usage Metrics
+      match /usage/{monthKey} {
+        allow get: if isValidId(orgId) && isValidId(monthKey) && (isOwner(orgId) || isPlatformAdmin());
+        allow list: if isOwner(orgId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isValidId(orgId)
+          && isValidId(monthKey)
+          && isVerifiedOwner(orgId)
+          && isValidUsageMetric(incoming(), orgId, monthKey)
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/organizations/$(orgId));
+
+        allow update: if isValidId(orgId)
+          && isValidId(monthKey)
+          && isVerifiedOwner(orgId)
+          && isValidUsageMetric(incoming(), orgId, monthKey)
+          && incoming().ownerId == existing().ownerId
+          && incoming().monthKey == existing().monthKey
+          && incoming().messagesUsed >= existing().messagesUsed
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'messagesUsed', 'groqCalls', 'openRouterFallbackCalls',
+            'localPreviewCalls', 'widgetMessagesUsed', 'tokensEstimated', 'updatedAt'
+          ]);
+
+        allow delete: if false;
+      }
+    }
+  }
+}

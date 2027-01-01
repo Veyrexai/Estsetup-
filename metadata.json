@@ -1,0 +1,6 @@
+{
+  "name": "ESTSETUP",
+  "description": "Manage Your Business Through Conversation. AI-powered business management SaaS platform for real estate owners and property managers.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
