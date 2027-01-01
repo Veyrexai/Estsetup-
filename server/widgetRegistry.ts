@@ -9,15 +9,31 @@ import {
   flushPersistentStore,
   getPersistentStore,
   type SecurityEvent,
+  type StoredSiteRecord,
   type StoredWidgetRecord,
   type WidgetLeadSubmission,
 } from './persistentStore.ts';
-import type { PublicPropertyListing, PublicWidgetSnapshot, VisitorConversation } from '../src/types/domain.ts';
+import type {
+  PublicPropertyListing,
+  PublicSiteSnapshot,
+  PublicWidgetSnapshot,
+  VisitorConversation,
+} from '../src/types/domain.ts';
 
-export type { WidgetLeadSubmission, StoredWidgetRecord, SecurityEvent };
+export type { WidgetLeadSubmission, StoredSiteRecord, StoredWidgetRecord, SecurityEvent };
 
 export const DEMO_WIDGET_IDS = new Set(['est_mercer_demo01', 'est_mercer_concierge02']);
+export const DEMO_SITE_SLUGS = new Set(['mercer-real-estate']);
 const DEFAULT_MONTHLY_QUOTA = 2000;
+
+export function normalizeSiteSlug(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60);
+}
 
 function currentMonthKey(): string {
   const d = new Date();
@@ -29,7 +45,7 @@ export function ensureDemoWidgetsInitialized(): void {
   const org = createDefaultOrganization('demo-tenant');
   const bots = createSeedWebsiteBots('demo-tenant');
   const publicListings: PublicPropertyListing[] = createSeedProperties('demo-tenant')
-    .filter((p) => p.status === 'Available' || p.status === 'Reserved')
+    .filter((p) => p.published !== false && (p.status === 'Available' || p.status === 'Reserved'))
     .map((p) => ({
       id: p.id,
       code: p.code,
@@ -38,6 +54,14 @@ export function ensureDemoWidgetsInitialized(): void {
       propertyType: p.propertyType,
       price: p.price,
       status: p.status,
+      bedrooms: p.bedrooms,
+      bathrooms: p.bathrooms,
+      landSize: p.landSize,
+      floorArea: p.floorArea,
+      amenities: p.amenities,
+      features: p.features,
+      featured: p.featured,
+      published: p.published ?? true,
       description: p.description,
       imageUrl: p.imageUrl,
     }));
@@ -96,7 +120,81 @@ export function ensureDemoWidgetsInitialized(): void {
   }
 }
 
+export function ensureDemoSitesInitialized(): void {
+  ensureDemoWidgetsInitialized();
+  const store = getPersistentStore();
+  if (!store.sites['mercer-real-estate']) {
+    const org = createDefaultOrganization('demo-tenant');
+    const publicListings: PublicPropertyListing[] = createSeedProperties('demo-tenant')
+      .filter((p) => p.published !== false && (p.status === 'Available' || p.status === 'Reserved'))
+      .map((p) => ({
+        id: p.id,
+        code: p.code,
+        name: p.name,
+        address: p.address,
+        propertyType: p.propertyType,
+        price: p.price,
+        status: p.status,
+        bedrooms: p.bedrooms,
+        bathrooms: p.bathrooms,
+        landSize: p.landSize,
+        floorArea: p.floorArea,
+        amenities: p.amenities,
+        features: p.features,
+        featured: p.featured,
+        published: p.published ?? true,
+        description: p.description,
+        imageUrl: p.imageUrl,
+      }));
+    const demoSiteConfig = org.propertyWebsite;
+    store.sites['mercer-real-estate'] = {
+      snapshot: {
+        slug: 'mercer-real-estate',
+        businessName: org.businessName,
+        headline: demoSiteConfig?.headline || 'Curated Homes & Private Residences',
+        tagline:
+          demoSiteConfig?.tagline ||
+          'Representing distinctive residences and investment properties with instant digital guidance.',
+        aboutText:
+          demoSiteConfig?.aboutText ||
+          'Mercer & Co. Realty curates residential homes, architectural villas, and boutique penthouses with private client representation.',
+        logoUrl: demoSiteConfig?.logoUrl || '',
+        brandColor: demoSiteConfig?.brandColor || '#111318',
+        accentColor: demoSiteConfig?.accentColor || '#0F766E',
+        contactEmail: org.contactEmail,
+        contactPhone: org.contactPhone,
+        officeAddress: demoSiteConfig?.officeAddress || '840 Congress Ave, Suite 400, Austin, TX',
+        customDomain: demoSiteConfig?.customDomain || '',
+        seoTitle: demoSiteConfig?.seoTitle || `${org.businessName} — Exclusive Properties`,
+        seoDescription:
+          demoSiteConfig?.seoDescription ||
+          'Browse available residential and investment listings with instant private tour scheduling.',
+        published: true,
+        featuredWidgetId: demoSiteConfig?.featuredWidgetId || 'est_mercer_demo01',
+        currency: org.currency,
+        templateId: demoSiteConfig?.templateId || 'luxury',
+        fontPairing: demoSiteConfig?.fontPairing || 'editorial',
+        faviconUrl: demoSiteConfig?.faviconUrl || '',
+        heroImageUrl: demoSiteConfig?.heroImageUrl || '',
+        heroCtaText: demoSiteConfig?.heroCtaText || 'Browse Properties',
+        featuredHeading: demoSiteConfig?.featuredHeading || 'Signature Residences',
+        footerText: demoSiteConfig?.footerText || '',
+        navLinks: demoSiteConfig?.navLinks,
+        sections: demoSiteConfig?.sections,
+        socialLinks: demoSiteConfig?.socialLinks,
+        publicListings,
+        updatedAt: new Date().toISOString(),
+      },
+      ownerUid: 'demo-tenant',
+      orgId: 'demo-tenant',
+      updatedAt: new Date().toISOString(),
+    };
+    flushPersistentStore();
+  }
+}
+
 ensureDemoWidgetsInitialized();
+ensureDemoSitesInitialized();
 
 export function registerWidgetSnapshot(
   snapshot: PublicWidgetSnapshot,
@@ -159,9 +257,9 @@ export function registerWidgetSnapshot(
       typeof snapshot.monthlyMessageLimit === 'number' && snapshot.monthlyMessageLimit > 0
         ? Math.min(500_000, Math.floor(snapshot.monthlyMessageLimit))
         : DEFAULT_MONTHLY_QUOTA,
-    // Enforce strict public projection: never retain Sold records or private client/financial fields
+    // Enforce strict public projection: never retain Sold or Unpublished records or private client/financial fields
     publicListings: snapshot.publicListings
-      .filter((p) => p.status === 'Available' || p.status === 'Reserved')
+      .filter((p) => p.published !== false && (p.status === 'Available' || p.status === 'Reserved'))
       .slice(0, 60)
       .map((p) => ({
         id: p.id,
@@ -171,6 +269,14 @@ export function registerWidgetSnapshot(
         propertyType: p.propertyType,
         price: Math.max(0, Number(p.price)),
         status: p.status,
+        bedrooms: typeof p.bedrooms === 'number' && Number.isFinite(p.bedrooms) ? Math.max(0, Math.floor(p.bedrooms)) : undefined,
+        bathrooms: typeof p.bathrooms === 'number' && Number.isFinite(p.bathrooms) ? Math.max(0, Number(p.bathrooms)) : undefined,
+        landSize: p.landSize ? p.landSize.slice(0, 60) : undefined,
+        floorArea: p.floorArea ? p.floorArea.slice(0, 60) : undefined,
+        amenities: Array.isArray(p.amenities) ? p.amenities.slice(0, 25).map((a) => String(a).slice(0, 60)) : undefined,
+        features: Array.isArray(p.features) ? p.features.slice(0, 25).map((f) => String(f).slice(0, 80)) : undefined,
+        featured: Boolean(p.featured),
+        published: true,
         description: p.description.slice(0, 600),
         imageUrl: p.imageUrl,
       })),
@@ -226,6 +332,169 @@ export function getWidgetSnapshot(widgetId: string): PublicWidgetSnapshot | null
 export function toSanitizedPublicConfig(snapshot: PublicWidgetSnapshot): Omit<PublicWidgetSnapshot, 'allowedDomains'> {
   const { allowedDomains: _omitted, ...publicView } = snapshot;
   return publicView;
+}
+
+export function registerSiteSnapshot(
+  snapshot: PublicSiteSnapshot,
+  ownerUid?: string | null
+): { ok: boolean; slug?: string; error?: string } {
+  ensureDemoSitesInitialized();
+  const store = getPersistentStore();
+  const cleanSlug = normalizeSiteSlug(snapshot.slug);
+  if (cleanSlug.length < 3) {
+    return { ok: false, error: 'Website slug must be at least 3 URL-safe characters.' };
+  }
+
+  const isDemoSite = DEMO_SITE_SLUGS.has(cleanSlug);
+  if (isDemoSite) {
+    if (ownerUid && ownerUid !== 'demo-tenant') {
+      return { ok: false, error: 'This demo website slug is reserved. Choose a slug for your business.' };
+    }
+  } else if (!ownerUid) {
+    return { ok: false, error: 'Authentication is required to publish a custom property website.' };
+  }
+
+  const existing = store.sites[cleanSlug];
+  const resolvedOwner = isDemoSite ? 'demo-tenant' : (ownerUid as string);
+  if (existing && existing.ownerUid !== resolvedOwner) {
+    appendSecurityEvent({
+      type: 'auth_rejected',
+      detail: `Rejected cross-tenant site update for /site/${cleanSlug} by ${resolvedOwner}.`,
+    });
+    return { ok: false, error: 'This website slug is already claimed by another workspace.' };
+  }
+
+  const sanitized: PublicSiteSnapshot = {
+    slug: cleanSlug,
+    businessName: snapshot.businessName.slice(0, 120),
+    headline: snapshot.headline.slice(0, 160),
+    tagline: snapshot.tagline.slice(0, 240),
+    aboutText: snapshot.aboutText.slice(0, 2000),
+    logoUrl: (snapshot.logoUrl || '').slice(0, 220_000),
+    brandColor: /^#[0-9a-fA-F]{6}$/.test(snapshot.brandColor) ? snapshot.brandColor : '#111318',
+    accentColor: /^#[0-9a-fA-F]{6}$/.test(snapshot.accentColor) ? snapshot.accentColor : '#0F766E',
+    contactEmail: snapshot.contactEmail.slice(0, 160),
+    contactPhone: snapshot.contactPhone.slice(0, 40),
+    officeAddress: snapshot.officeAddress.slice(0, 240),
+    customDomain: normalizeDomain(snapshot.customDomain || ''),
+    seoTitle: (snapshot.seoTitle || snapshot.businessName).slice(0, 120),
+    seoDescription: (snapshot.seoDescription || snapshot.tagline).slice(0, 320),
+    published: Boolean(snapshot.published),
+    featuredWidgetId: snapshot.featuredWidgetId.slice(0, 64),
+    currency: snapshot.currency,
+    templateId:
+      snapshot.templateId && ['luxury', 'modern', 'minimal', 'corporate', 'agent'].includes(snapshot.templateId)
+        ? snapshot.templateId
+        : 'luxury',
+    fontPairing:
+      snapshot.fontPairing && ['editorial', 'modern', 'geometric', 'classic'].includes(snapshot.fontPairing)
+        ? snapshot.fontPairing
+        : 'editorial',
+    faviconUrl: (snapshot.faviconUrl || '').slice(0, 90_000),
+    heroImageUrl: (snapshot.heroImageUrl || '').slice(0, 350_000),
+    heroCtaText: (snapshot.heroCtaText || 'Browse Properties').slice(0, 60),
+    featuredHeading: (snapshot.featuredHeading || 'Signature Residences').slice(0, 100),
+    footerText: (snapshot.footerText || '').slice(0, 240),
+    navLinks: Array.isArray(snapshot.navLinks)
+      ? snapshot.navLinks.slice(0, 8).map((l) => ({
+          id: String(l.id).slice(0, 40),
+          label: String(l.label).slice(0, 40),
+          target: String(l.target).slice(0, 80),
+          visible: Boolean(l.visible),
+        }))
+      : undefined,
+    sections: Array.isArray(snapshot.sections)
+      ? snapshot.sections.slice(0, 10).map((s) => ({
+          id: String(s.id).slice(0, 40),
+          type: s.type,
+          label: String(s.label).slice(0, 60),
+          visible: Boolean(s.visible),
+        }))
+      : undefined,
+    socialLinks: snapshot.socialLinks
+      ? {
+          instagram: String(snapshot.socialLinks.instagram ?? '').slice(0, 200),
+          facebook: String(snapshot.socialLinks.facebook ?? '').slice(0, 200),
+          linkedin: String(snapshot.socialLinks.linkedin ?? '').slice(0, 200),
+          youtube: String(snapshot.socialLinks.youtube ?? '').slice(0, 200),
+          twitter: String(snapshot.socialLinks.twitter ?? '').slice(0, 200),
+          whatsapp: String(snapshot.socialLinks.whatsapp ?? '').slice(0, 200),
+        }
+      : undefined,
+    publicListings: snapshot.publicListings
+      .filter((p) => p.published !== false && (p.status === 'Available' || p.status === 'Reserved'))
+      .slice(0, 80)
+      .map((p) => ({
+        id: p.id,
+        code: p.code,
+        name: p.name,
+        address: p.address,
+        propertyType: p.propertyType,
+        price: Math.max(0, Number(p.price)),
+        status: p.status,
+        bedrooms: typeof p.bedrooms === 'number' && Number.isFinite(p.bedrooms) ? Math.max(0, Math.floor(p.bedrooms)) : undefined,
+        bathrooms: typeof p.bathrooms === 'number' && Number.isFinite(p.bathrooms) ? Math.max(0, Number(p.bathrooms)) : undefined,
+        landSize: p.landSize ? p.landSize.slice(0, 60) : undefined,
+        floorArea: p.floorArea ? p.floorArea.slice(0, 60) : undefined,
+        amenities: Array.isArray(p.amenities) ? p.amenities.slice(0, 25).map((a) => String(a).slice(0, 60)) : undefined,
+        features: Array.isArray(p.features) ? p.features.slice(0, 25).map((f) => String(f).slice(0, 80)) : undefined,
+        featured: Boolean(p.featured),
+        published: true,
+        description: p.description.slice(0, 600),
+        imageUrl: p.imageUrl,
+        galleryUrls: Array.isArray(p.galleryUrls)
+          ? p.galleryUrls.slice(0, 10).map((u) => String(u).slice(0, 350_000))
+          : undefined,
+      })),
+    updatedAt: new Date().toISOString(),
+  };
+
+  store.sites[cleanSlug] = {
+    snapshot: sanitized,
+    ownerUid: resolvedOwner,
+    orgId: resolvedOwner,
+    updatedAt: sanitized.updatedAt,
+  };
+  flushPersistentStore();
+  return { ok: true, slug: cleanSlug };
+}
+
+export function getSiteRecord(slug: string): StoredSiteRecord | null {
+  ensureDemoSitesInitialized();
+  const clean = normalizeSiteSlug(slug);
+  return getPersistentStore().sites[clean] ?? null;
+}
+
+export function getSiteSnapshot(slug: string): PublicSiteSnapshot | null {
+  const rec = getSiteRecord(slug);
+  if (!rec || !rec.snapshot.published) return null;
+  const widgetRecord = rec.snapshot.featuredWidgetId ? getWidgetRecord(rec.snapshot.featuredWidgetId) : null;
+  return {
+    ...rec.snapshot,
+    widget:
+      widgetRecord && widgetRecord.snapshot.enabled
+        ? toSanitizedPublicConfig(widgetRecord.snapshot)
+        : undefined,
+  };
+}
+
+export function getSiteByHost(hostname: string): PublicSiteSnapshot | null {
+  ensureDemoSitesInitialized();
+  const cleanHost = normalizeDomain(hostname).replace(/^www\./, '');
+  if (!cleanHost) return null;
+  const sites = Object.values(getPersistentStore().sites);
+
+  for (const rec of sites) {
+    if (!rec.snapshot.published) continue;
+    const custom = normalizeDomain(rec.snapshot.customDomain || '').replace(/^www\./, '');
+    if (custom && custom === cleanHost) {
+      return getSiteSnapshot(rec.snapshot.slug);
+    }
+    if (cleanHost === `${rec.snapshot.slug}.estsetup.com`) {
+      return getSiteSnapshot(rec.snapshot.slug);
+    }
+  }
+  return null;
 }
 
 export function normalizeDomain(input: string): string {
@@ -748,22 +1017,42 @@ export function buildPublicWidgetLocalReply(
     }
   }
 
-  // Filter listings
+  // Filter, search, or compare listings
   if (
-    /(available|list|homes|houses|villa|apartment|loft|price|bedroom|under|buy|show|property|properties|penthouse|duplex)/i.test(
+    /(available|list|homes|houses|villa|apartment|loft|price|bedroom|under|below|buy|show|property|properties|penthouse|duplex|compare|versus|\bvs\b|difference)/i.test(
       lower
     )
   ) {
-    const budgetMatch = lower.match(/under\s*\$?\s*([\d,]+)\s*(k|m)?/i);
+    const budgetMatch = lower.match(/(?:under|below|max(?:imum)?)\s*\$?\s*([\d,]+(?:\.\d{1,2})?)\s*(k|m|million|thousand)?/i);
     let maxPrice = Infinity;
     if (budgetMatch) {
       maxPrice = Number(budgetMatch[1].replace(/,/g, ''));
-      if (budgetMatch[2]?.toLowerCase() === 'k') maxPrice *= 1000;
-      if (budgetMatch[2]?.toLowerCase() === 'm') maxPrice *= 1_000_000;
+      const unit = budgetMatch[2]?.toLowerCase();
+      if (unit === 'k' || unit === 'thousand') maxPrice *= 1000;
+      if (unit === 'm' || unit === 'million') maxPrice *= 1_000_000;
     }
 
-    const matches = widget.publicListings.filter((p) => {
+    const brWordMap: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5 };
+    const brNum = lower.match(/\b(\d{1,2})\s*-?\s*(?:bed(?:room)?s?|br)\b/i);
+    const brWord = lower.match(/\b(one|two|three|four|five)\s*-?\s*(?:bed(?:room)?s?|br)\b/i);
+    const minBedrooms = brNum ? Number(brNum[1]) : brWord ? brWordMap[brWord[1].toLowerCase()] : 0;
+
+    const isComparison = /\b(compare|versus|vs\.?|difference between)\b/i.test(lower);
+
+    const stopWords = new Set([
+      'compare', 'versus', 'difference', 'between', 'show', 'list', 'find', 'what', 'which', 'are', 'the',
+      'available', 'properties', 'property', 'homes', 'home', 'houses', 'house', 'villas', 'villa',
+      'apartments', 'apartment', 'lofts', 'loft', 'penthouse', 'duplex', 'under', 'below', 'for', 'with',
+      'and', 'or', 'in', 'me', 'all', 'please', 'options', 'listings', 'listing', 'million', 'thousand',
+      'bedroom', 'bedrooms', 'bed', 'beds',
+    ]);
+    const locationOrNameTokens = lower
+      .split(/[^a-z0-9]+/)
+      .filter((t) => t.length >= 3 && !stopWords.has(t) && !/^\d+$/.test(t));
+
+    let matches = widget.publicListings.filter((p) => {
       if (p.price > maxPrice) return false;
+      if (minBedrooms > 0 && (p.bedrooms ?? 0) < minBedrooms) return false;
       if (lower.includes('villa') && p.propertyType !== 'Villa') return false;
       if ((lower.includes('loft') || lower.includes('apartment')) && p.propertyType !== 'Apartment') return false;
       if (lower.includes('house') && p.propertyType !== 'House') return false;
@@ -771,6 +1060,20 @@ export function buildPublicWidgetLocalReply(
       if (lower.includes('duplex') && p.propertyType !== 'Duplex') return false;
       return true;
     });
+
+    if (locationOrNameTokens.length > 0) {
+      const tokenMatches = matches.filter((p) => {
+        const hay = `${p.name} ${p.address} ${p.propertyType}`.toLowerCase();
+        return locationOrNameTokens.some((tok) => hay.includes(tok));
+      });
+      if (tokenMatches.length > 0 || !isComparison) {
+        matches = tokenMatches;
+      }
+    }
+
+    if (isComparison && matches.length === 0) {
+      matches = widget.publicListings.slice(0, 3);
+    }
 
     if (matches.length === 0) {
       return {
@@ -782,13 +1085,18 @@ export function buildPublicWidgetLocalReply(
 
     const formatted = matches
       .slice(0, 4)
-      .map(
-        (p) =>
-          `• ${p.name} (${p.propertyType}) — $${p.price.toLocaleString()} · ${p.status} · ${p.address}`
-      )
+      .map((p) => {
+        const specs = [p.bedrooms ? `${p.bedrooms} BR` : '', p.bathrooms ? `${p.bathrooms} BA` : '']
+          .filter(Boolean)
+          .join(' / ');
+        return `• ${p.name} (${p.propertyType}${specs ? ` · ${specs}` : ''}) — $${p.price.toLocaleString()} · ${p.status} · ${p.address}`;
+      })
       .join('\n');
+
     return {
-      reply: `Here are the matching public listings from ${widget.businessName}:\n${formatted}\n\nWould you like to schedule a viewing?`,
+      reply: isComparison
+        ? `Here is a side-by-side comparison of matching properties from ${widget.businessName}:\n${formatted}\n\nWould you like to book a viewing for either residence?`
+        : `Here are the matching public listings from ${widget.businessName}:\n${formatted}\n\nWould you like to schedule a viewing?`,
       suggestLeadCapture: true,
       matchedPropertyIds: matches.slice(0, 4).map((p) => p.id),
     };
@@ -804,7 +1112,7 @@ export function buildPublicWidgetLocalReply(
   }
 
   return {
-    reply: `Welcome to ${widget.businessName}. I can help you browse available properties, answer common questions, or request a viewing appointment. Try asking "What properties are available?" or "Schedule a viewing."`,
+    reply: `Welcome to ${widget.businessName}. I can help you browse available properties, compare residences, answer common questions, or request a viewing appointment. Try asking "What properties are available?" or "Schedule a viewing."`,
     suggestLeadCapture: false,
     matchedPropertyIds: [],
   };

@@ -12,11 +12,14 @@ import {
   checkIdempotency,
   checkWidgetQuota,
   evaluateDomainAccess,
+  getSiteByHost,
+  getSiteSnapshot,
   getWidgetConversations,
   getWidgetSnapshot,
   isDomainAllowed,
   normalizeDomain,
   recordVisitorChatTurn,
+  registerSiteSnapshot,
   registerWidgetSnapshot,
   saveIdempotency,
   submitWidgetLead,
@@ -223,3 +226,67 @@ test('checkIdempotency deduplicates repeated keys', () => {
   assert.equal(hit.duplicate, true);
   assert.deepEqual(hit.cached, { ok: true, id: 'tx-1' });
 });
+
+test('registerSiteSnapshot enforces owner binding, strips Sold listings, and resolves custom hosts', () => {
+  const demoSite = getSiteSnapshot('mercer-real-estate');
+  assert.ok(demoSite, 'Demo property website must be initialized');
+  assert.equal(demoSite.publicListings.some((l) => l.status === 'Sold'), false);
+
+  const customSlug = `skyline-homes-${Date.now()}`;
+  const first = registerSiteSnapshot(
+    {
+      ...demoSite,
+      slug: customSlug,
+      customDomain: 'properties.skylinehomes.test',
+      published: true,
+      publicListings: [
+        ...demoSite.publicListings,
+        {
+          id: 'sold-hidden-1',
+          code: 'S90',
+          name: 'Closed Private Estate',
+          address: '9 Hidden Ave',
+          propertyType: 'House',
+          bedrooms: 4,
+          bathrooms: 3,
+          price: 950000,
+          status: 'Sold',
+          description: 'Must not leak publicly',
+          imageUrl: '',
+        },
+      ],
+    },
+    'owner-skyline'
+  );
+  assert.equal(first.ok, true);
+
+  const loaded = getSiteSnapshot(customSlug);
+  assert.ok(loaded);
+  assert.equal(loaded.publicListings.some((l) => l.status === 'Sold'), false);
+
+  // Subdomain and custom domain host lookup
+  const bySub = getSiteByHost(`${customSlug}.estsetup.com`);
+  assert.equal(bySub?.slug, customSlug);
+  const byCustom = getSiteByHost('properties.skylinehomes.test');
+  assert.equal(byCustom?.slug, customSlug);
+
+  // Cross-tenant or unauthenticated overwrite rejected
+  assert.equal(registerSiteSnapshot({ ...loaded }, null).ok, false);
+  assert.equal(registerSiteSnapshot({ ...loaded }, 'attacker-uid').ok, false);
+});
+
+test('buildPublicWidgetLocalReply compares listings and filters by bedrooms/budget', () => {
+  const demo = getWidgetSnapshot('est_mercer_demo01');
+  assert.ok(demo);
+
+  const compare = buildPublicWidgetLocalReply(demo, 'Compare Oak Street House and Green Villa');
+  assert.ok(compare.reply.toLowerCase().includes('comparison of'));
+  assert.ok(compare.matchedPropertyIds.length >= 2);
+
+  const threeBedUnderBudget = buildPublicWidgetLocalReply(
+    demo,
+    'Show me available 3 bedroom properties under $700,000'
+  );
+  assert.ok(threeBedUnderBudget.matchedPropertyIds.length > 0);
+});
+

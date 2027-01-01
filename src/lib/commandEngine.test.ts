@@ -115,3 +115,38 @@ test('parseLocalBusinessCommand supports business summary, search_contacts, and 
   assert.equal(create.operation?.requiresConfirmation, true);
 });
 
+test('parseLocalBusinessCommand handles million budgets, bedrooms, missing details, and price-filtered searches', () => {
+  const properties = createSeedProperties('u1');
+
+  const kandyHouse = parseLocalBusinessCommand(
+    'Add a new three-bedroom house in Kandy for 25 million.',
+    properties
+  );
+  assert.equal(kandyHouse.toolName, 'create_property');
+  assert.equal(kandyHouse.operation?.type, 'add_property');
+  assert.equal(kandyHouse.operation?.bedrooms, 3);
+  assert.equal(kandyHouse.operation?.price, 25000000);
+  assert.ok(kandyHouse.operation?.address?.includes('Kandy'));
+  assert.ok(kandyHouse.reply.toLowerCase().includes('my properties'));
+
+  const missingDetails = parseLocalBusinessCommand('Add a new house', properties);
+  assert.equal(missingDetails.operation, undefined);
+  assert.ok(missingDetails.reply.toLowerCase().includes('price'));
+
+  const underBudget = parseLocalBusinessCommand(
+    'Show me all available houses under 30 million.',
+    properties
+  );
+  assert.equal(underBudget.intent, 'query_properties');
+  assert.equal(underBudget.operation, undefined);
+  assert.ok(underBudget.reply.includes('Oak Street House'));
+
+  const strictBudget = parseLocalBusinessCommand(
+    'Show me all available houses under $400,000.',
+    properties
+  );
+  assert.equal(strictBudget.intent, 'query_properties');
+  assert.ok(strictBudget.reply.toLowerCase().startsWith('no '));
+  assert.ok(strictBudget.reply.toLowerCase().includes('matched'));
+});
+

@@ -67,6 +67,74 @@ service cloud.firestore {
         && cfg.spamProtectionEnabled is bool;
     }
 
+    function isValidPropertyWebsite(cfg) {
+      return cfg is map
+        && cfg.keys().hasAll([
+          'slug', 'headline', 'tagline', 'aboutText', 'logoUrl', 'brandColor', 'accentColor',
+          'contactEmail', 'contactPhone', 'officeAddress', 'customDomain', 'seoTitle',
+          'seoDescription', 'published', 'featuredWidgetId', 'updatedAt'
+        ])
+        && cfg.keys().hasOnly([
+          'slug', 'headline', 'tagline', 'aboutText', 'logoUrl', 'brandColor', 'accentColor',
+          'contactEmail', 'contactPhone', 'officeAddress', 'customDomain', 'seoTitle',
+          'seoDescription', 'published', 'featuredWidgetId',
+          'templateId', 'fontPairing', 'businessDisplayName', 'faviconUrl', 'heroImageUrl',
+          'heroCtaText', 'featuredHeading', 'footerText', 'navLinks', 'sections',
+          'socialLinks', 'hasUnpublishedDraft', 'draftConfigJson',
+          'updatedAt'
+        ])
+        && cfg.slug is string && cfg.slug.size() >= 3 && cfg.slug.size() <= 60 && cfg.slug.matches('^[a-z0-9\\-]+$')
+        && cfg.headline is string && cfg.headline.size() <= 160
+        && cfg.tagline is string && cfg.tagline.size() <= 240
+        && cfg.aboutText is string && cfg.aboutText.size() <= 2000
+        && cfg.logoUrl is string && cfg.logoUrl.size() <= 220000
+        && cfg.brandColor is string && cfg.brandColor.matches('^#[0-9a-fA-F]{6}$')
+        && cfg.accentColor is string && cfg.accentColor.matches('^#[0-9a-fA-F]{6}$')
+        && cfg.contactEmail is string && cfg.contactEmail.size() <= 160
+        && cfg.contactPhone is string && cfg.contactPhone.size() <= 40
+        && cfg.officeAddress is string && cfg.officeAddress.size() <= 240
+        && cfg.customDomain is string && cfg.customDomain.size() <= 160
+        && cfg.seoTitle is string && cfg.seoTitle.size() <= 120
+        && cfg.seoDescription is string && cfg.seoDescription.size() <= 320
+        && cfg.published is bool
+        && cfg.featuredWidgetId is string && cfg.featuredWidgetId.size() <= 64
+        && (!('templateId' in cfg) || cfg.templateId in ['luxury', 'modern', 'minimal', 'corporate', 'agent'])
+        && (!('fontPairing' in cfg) || cfg.fontPairing in ['editorial', 'modern', 'geometric', 'classic'])
+        && (!('businessDisplayName' in cfg) || (cfg.businessDisplayName is string && cfg.businessDisplayName.size() <= 120))
+        && (!('faviconUrl' in cfg) || (cfg.faviconUrl is string && cfg.faviconUrl.size() <= 90000))
+        && (!('heroImageUrl' in cfg) || (cfg.heroImageUrl is string && cfg.heroImageUrl.size() <= 350000))
+        && (!('heroCtaText' in cfg) || (cfg.heroCtaText is string && cfg.heroCtaText.size() <= 60))
+        && (!('featuredHeading' in cfg) || (cfg.featuredHeading is string && cfg.featuredHeading.size() <= 100))
+        && (!('footerText' in cfg) || (cfg.footerText is string && cfg.footerText.size() <= 240))
+        && (!('navLinks' in cfg) || (cfg.navLinks is list && cfg.navLinks.size() <= 8 && (cfg.navLinks.size() == 0 || cfg.navLinks[0] is map)))
+        && (!('sections' in cfg) || (cfg.sections is list && cfg.sections.size() <= 10 && (cfg.sections.size() == 0 || cfg.sections[0] is map)))
+        && (!('socialLinks' in cfg) || (cfg.socialLinks is map && cfg.socialLinks.keys().size() <= 8))
+        && (!('hasUnpublishedDraft' in cfg) || cfg.hasUnpublishedDraft is bool)
+        && (!('draftConfigJson' in cfg) || (cfg.draftConfigJson is string && cfg.draftConfigJson.size() <= 450000))
+        && cfg.updatedAt is string && cfg.updatedAt.size() <= 64;
+    }
+
+    function isValidCarePreferences(cfg) {
+      return cfg is map
+        && cfg.keys().hasAll(['enableHealthMonitoring', 'enableProactiveAlerts', 'digestFrequency', 'allowSupportDiagnostics', 'monitoringDisclosedAt'])
+        && cfg.keys().hasOnly(['enableHealthMonitoring', 'enableProactiveAlerts', 'digestFrequency', 'allowSupportDiagnostics', 'monitoringDisclosedAt'])
+        && cfg.enableHealthMonitoring is bool
+        && cfg.enableProactiveAlerts is bool
+        && cfg.digestFrequency in ['realtime', 'daily', 'weekly']
+        && cfg.allowSupportDiagnostics is bool
+        && cfg.monitoringDisclosedAt is string && cfg.monitoringDisclosedAt.size() <= 64;
+    }
+
+    function isValidOnboardingState(cfg) {
+      return cfg is map
+        && cfg.keys().hasAll(['completedStepIds', 'dismissedGuide'])
+        && cfg.keys().hasOnly(['completedStepIds', 'dismissedGuide', 'lastGuidedAt'])
+        && cfg.completedStepIds is list && cfg.completedStepIds.size() <= 20
+        && (cfg.completedStepIds.size() == 0 || cfg.completedStepIds[0] is string)
+        && cfg.dismissedGuide is bool
+        && (!('lastGuidedAt' in cfg) || (cfg.lastGuidedAt is string && cfg.lastGuidedAt.size() <= 64));
+    }
+
     function isValidOrganization(data, orgId) {
       return data.keys().hasAll([
         'ownerId', 'businessName', 'ownerName', 'contactEmail', 'contactPhone',
@@ -79,7 +147,7 @@ service cloud.firestore {
         'currency', 'timezone', 'assetModule', 'planName', 'subscriptionStatus',
         'setupFee', 'monthlyFee', 'includedMessages', 'overagePerMessage',
         'notifySales', 'notifyPayments', 'notifyUsage', 'aiSettings', 'securitySettings',
-        'createdAt', 'updatedAt'
+        'propertyWebsite', 'carePreferences', 'onboardingState', 'createdAt', 'updatedAt'
       ])
       && data.ownerId is string && data.ownerId == orgId
       && data.businessName is string && data.businessName.size() >= 1 && data.businessName.size() <= 120
@@ -100,6 +168,9 @@ service cloud.firestore {
       && data.notifyUsage is bool
       && (!('aiSettings' in data) || isValidAiSettings(data.aiSettings))
       && (!('securitySettings' in data) || isValidSecuritySettings(data.securitySettings))
+      && (!('propertyWebsite' in data) || isValidPropertyWebsite(data.propertyWebsite))
+      && (!('carePreferences' in data) || isValidCarePreferences(data.carePreferences))
+      && (!('onboardingState' in data) || isValidOnboardingState(data.onboardingState))
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
     }
@@ -132,7 +203,9 @@ service cloud.firestore {
         'ownerId', 'code', 'name', 'address', 'propertyType', 'moduleType',
         'price', 'paidAmount', 'status', 'paymentStatus', 'clientName',
         'clientEmail', 'clientPhone', 'sellerName', 'sellerEmail', 'sellerPhone',
-        'description', 'imageUrl', 'imageCount', 'soldMonth',
+        'description', 'bedrooms', 'bathrooms', 'landSize', 'floorArea',
+        'amenities', 'features', 'featured', 'published',
+        'imageUrl', 'imageCount', 'soldMonth',
         'createdAt', 'updatedAt'
       ])
       && data.ownerId is string && data.ownerId == orgId
@@ -152,6 +225,14 @@ service cloud.firestore {
       && (!('sellerEmail' in data) || (data.sellerEmail is string && data.sellerEmail.size() <= 160))
       && (!('sellerPhone' in data) || (data.sellerPhone is string && data.sellerPhone.size() <= 40))
       && data.description is string && data.description.size() <= 1500
+      && (!('bedrooms' in data) || (isNonNegNumber(data.bedrooms) && data.bedrooms <= 500))
+      && (!('bathrooms' in data) || (isNonNegNumber(data.bathrooms) && data.bathrooms <= 500))
+      && (!('landSize' in data) || (data.landSize is string && data.landSize.size() <= 60))
+      && (!('floorArea' in data) || (data.floorArea is string && data.floorArea.size() <= 60))
+      && (!('amenities' in data) || (data.amenities is list && data.amenities.size() <= 25 && (data.amenities.size() == 0 || data.amenities[0] is string)))
+      && (!('features' in data) || (data.features is list && data.features.size() <= 25 && (data.features.size() == 0 || data.features[0] is string)))
+      && (!('featured' in data) || data.featured is bool)
+      && (!('published' in data) || data.published is bool)
       && data.imageUrl is string && data.imageUrl.size() <= 350000
       && (!('imageCount' in data) || (isNonNegNumber(data.imageCount) && data.imageCount <= 10))
       && data.soldMonth is string && data.soldMonth.size() <= 7 && data.soldMonth.matches('^(\\d{4}-\\d{2})?$')
@@ -338,7 +419,7 @@ service cloud.firestore {
       && data.ownerId is string && data.ownerId == orgId
       && data.actor in ['user', 'ai_groq', 'ai_openrouter', 'local_preview', 'website_bot', 'platform_admin']
       && data.action is string && data.action.size() >= 1 && data.action.size() <= 80
-      && data.entityType in ['property', 'payment', 'lead', 'transaction', 'member', 'website_bot', 'settings', 'subscription', 'system']
+      && data.entityType in ['property', 'payment', 'lead', 'transaction', 'member', 'website_bot', 'settings', 'subscription', 'consultation', 'support_case', 'business_health', 'system']
       && data.entityId is string && data.entityId.size() <= 128
       && data.entityName is string && data.entityName.size() <= 160
       && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 500
@@ -367,6 +448,78 @@ service cloud.firestore {
       && data.updatedAt is timestamp;
     }
 
+    function isValidConsultation(data, orgId) {
+      return data.keys().hasAll([
+        'orgId', 'businessName', 'requesterName', 'requesterEmail', 'requesterPhone',
+        'category', 'date', 'timeSlot', 'timezone', 'notes', 'status', 'confirmationCode',
+        'videoMeetingUrl', 'videoProviderConfigured', 'assignedSpecialist', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'orgId', 'businessName', 'requesterName', 'requesterEmail', 'requesterPhone',
+        'category', 'date', 'timeSlot', 'timezone', 'notes', 'status', 'confirmationCode',
+        'videoMeetingUrl', 'videoProviderConfigured', 'assignedSpecialist', 'createdAt', 'updatedAt'
+      ])
+      && data.orgId is string && data.orgId == orgId
+      && data.businessName is string && data.businessName.size() >= 1 && data.businessName.size() <= 120
+      && data.requesterName is string && data.requesterName.size() >= 1 && data.requesterName.size() <= 120
+      && data.requesterEmail is string && data.requesterEmail.size() >= 3 && data.requesterEmail.size() <= 160
+      && data.requesterPhone is string && data.requesterPhone.size() <= 40
+      && data.category in ['Onboarding & First Setup', 'Property Portfolio & Pricing', 'Branded Website & Domain', 'Lead Follow-Up & Conversion', 'Sales & Financial Tracking', 'Technical Support']
+      && data.date is string && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$')
+      && data.timeSlot is string && data.timeSlot.size() >= 3 && data.timeSlot.size() <= 16
+      && data.timezone is string && data.timezone.size() <= 64
+      && data.notes is string && data.notes.size() <= 1200
+      && data.status in ['requested', 'confirmed', 'rescheduled', 'completed', 'cancelled']
+      && data.confirmationCode is string && data.confirmationCode.size() <= 32
+      && data.videoMeetingUrl is string && data.videoMeetingUrl.size() <= 300
+      && data.videoProviderConfigured is bool
+      && data.assignedSpecialist is string && data.assignedSpecialist.size() <= 100
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidSupportCase(data, orgId) {
+      return data.keys().hasAll([
+        'orgId', 'businessName', 'contactEmail', 'category', 'severity', 'origin',
+        'humanVerified', 'requiresHumanReview', 'title', 'supportingEvidence',
+        'recommendedNextAction', 'status', 'assignedRep', 'activityHistory',
+        'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'orgId', 'businessName', 'contactEmail', 'category', 'severity', 'origin',
+        'humanVerified', 'requiresHumanReview', 'title', 'supportingEvidence',
+        'recommendedNextAction', 'status', 'assignedRep', 'linkedIssueId',
+        'activityHistory', 'createdAt', 'updatedAt'
+      ])
+      && data.orgId is string && data.orgId == orgId
+      && data.businessName is string && data.businessName.size() >= 1 && data.businessName.size() <= 120
+      && data.contactEmail is string && data.contactEmail.size() <= 160
+      && data.category in ['Repeated Technical Failures', 'Incomplete Onboarding', 'Operational Issue', 'Customer Assistance Request', 'Unresolved Portfolio Alert']
+      && data.severity in ['critical', 'high', 'medium', 'low']
+      && data.origin in ['customer_request', 'ai_signal']
+      && data.humanVerified is bool
+      && data.requiresHumanReview is bool
+      && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
+      && data.supportingEvidence is list && data.supportingEvidence.size() <= 20 && (data.supportingEvidence.size() == 0 || data.supportingEvidence[0] is string)
+      && data.recommendedNextAction is string && data.recommendedNextAction.size() <= 500
+      && data.status in ['open', 'in_review', 'waiting_customer', 'resolved']
+      && data.assignedRep is string && data.assignedRep.size() <= 100
+      && (!('linkedIssueId' in data) || (data.linkedIssueId is string && data.linkedIssueId.size() <= 128))
+      && data.activityHistory is list && data.activityHistory.size() <= 40 && (data.activityHistory.size() == 0 || data.activityHistory[0] is map)
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidAppErrorEvent(data, orgId) {
+      return data.keys().hasAll(['orgId', 'surface', 'errorCode', 'message', 'occurredAt'])
+      && data.keys().hasOnly(['orgId', 'surface', 'errorCode', 'message', 'occurredAt'])
+      && data.orgId is string && data.orgId == orgId
+      && data.surface is string && data.surface.size() >= 1 && data.surface.size() <= 80
+      && data.errorCode is string && data.errorCode.size() >= 1 && data.errorCode.size() <= 64
+      && data.message is string && data.message.size() >= 1 && data.message.size() <= 300
+      && data.occurredAt is timestamp;
+    }
+
     // Tenant Organization Root (strictly isolated to owner UID or platform admin)
     match /organizations/{orgId} {
       allow get: if isValidId(orgId) && (isOwner(orgId) || isPlatformAdmin());
@@ -387,7 +540,8 @@ service cloud.firestore {
           (isVerifiedOwner(orgId) && incoming().diff(existing()).affectedKeys().hasOnly([
             'businessName', 'ownerName', 'contactEmail', 'contactPhone',
             'currency', 'timezone', 'notifySales', 'notifyPayments', 'notifyUsage',
-            'aiSettings', 'securitySettings', 'updatedAt'
+            'aiSettings', 'securitySettings', 'propertyWebsite', 'carePreferences',
+            'onboardingState', 'updatedAt'
           ])) ||
           (isPlatformAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
             'planName', 'subscriptionStatus', 'setupFee', 'monthlyFee',
@@ -446,7 +600,7 @@ service cloud.firestore {
             'code', 'name', 'address', 'propertyType', 'price', 'paidAmount',
             'status', 'paymentStatus', 'clientName', 'clientEmail', 'clientPhone',
             'sellerName', 'sellerEmail', 'sellerPhone',
-            'description', 'imageUrl', 'imageCount', 'soldMonth', 'updatedAt'
+            'description', 'bedrooms', 'bathrooms', 'imageUrl', 'imageCount', 'soldMonth', 'updatedAt'
           ]);
 
         allow delete: if isValidId(orgId) && isValidId(propertyId) && isVerifiedOwner(orgId);
@@ -681,6 +835,84 @@ service cloud.firestore {
           ]);
 
         allow delete: if false;
+      }
+
+      // Human Consultation Bookings
+      match /consultations/{consultationId} {
+        allow get: if isValidId(orgId) && isValidId(consultationId) && (isOwner(orgId) || isPlatformAdmin());
+        allow list: if (isOwner(orgId) && resource.data.orgId == request.auth.uid) || isPlatformAdmin();
+
+        allow create: if isValidId(orgId)
+          && isValidId(consultationId)
+          && isVerifiedOwner(orgId)
+          && isValidConsultation(incoming(), orgId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/organizations/$(orgId));
+
+        allow update: if isValidId(orgId)
+          && isValidId(consultationId)
+          && isValidConsultation(incoming(), orgId)
+          && incoming().orgId == existing().orgId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            (isVerifiedOwner(orgId) && incoming().diff(existing()).affectedKeys().hasOnly([
+              'date', 'timeSlot', 'timezone', 'notes', 'status', 'updatedAt'
+            ])) ||
+            (isPlatformAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+              'date', 'timeSlot', 'status', 'videoMeetingUrl', 'videoProviderConfigured', 'assignedSpecialist', 'updatedAt'
+            ]))
+          );
+
+        allow delete: if false;
+      }
+
+      // Customer Success & Support Cases (tenant owner sees only own cases; platform admin manages review & assignment)
+      match /supportCases/{caseId} {
+        allow get: if isValidId(orgId) && isValidId(caseId) && (isOwner(orgId) || isPlatformAdmin());
+        allow list: if (isOwner(orgId) && resource.data.orgId == request.auth.uid) || isPlatformAdmin();
+
+        allow create: if isValidId(orgId)
+          && isValidId(caseId)
+          && isVerifiedOwner(orgId)
+          && isValidSupportCase(incoming(), orgId)
+          && incoming().humanVerified == false
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/organizations/$(orgId));
+
+        allow update: if isValidId(orgId)
+          && isValidId(caseId)
+          && isValidSupportCase(incoming(), orgId)
+          && incoming().orgId == existing().orgId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            (isVerifiedOwner(orgId) && incoming().humanVerified == existing().humanVerified && incoming().diff(existing()).affectedKeys().hasOnly([
+              'activityHistory', 'status', 'updatedAt'
+            ])) ||
+            (isPlatformAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'assignedRep', 'humanVerified', 'requiresHumanReview', 'recommendedNextAction', 'activityHistory', 'updatedAt'
+            ]))
+          );
+
+        allow delete: if false;
+      }
+
+      // Application Error Telemetry
+      match /errorEvents/{errorId} {
+        allow get: if isValidId(orgId) && isValidId(errorId) && (isOwner(orgId) || isPlatformAdmin());
+        allow list: if isOwner(orgId) && resource.data.orgId == request.auth.uid;
+
+        allow create: if isValidId(orgId)
+          && isValidId(errorId)
+          && isVerifiedOwner(orgId)
+          && isValidAppErrorEvent(incoming(), orgId)
+          && incoming().occurredAt == request.time
+          && exists(/databases/$(database)/documents/organizations/$(orgId));
+
+        allow update, delete: if false;
       }
     }
   }

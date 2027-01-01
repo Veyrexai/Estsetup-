@@ -36,6 +36,17 @@ import {
   type StatementPeriod,
 } from '../lib/reportExport';
 import { optionalAuthFetch } from '../lib/firebase';
+import {
+  Button,
+  Card,
+  FieldLabel,
+  Input,
+  PageHeader,
+  SectionHeader,
+  SegmentedTabs,
+  Select,
+  StatusTag,
+} from './ui';
 
 interface SecurityLogItem {
   id: string;
@@ -75,6 +86,7 @@ interface ProfileViewProps {
   onSignOut: () => void;
   onResetDemo: () => void;
   onNotifyExport?: (message: string) => void;
+  onNavigateHealth?: () => void;
 }
 
 const CURRENCIES: CurrencyCode[] = ['USD', 'EUR', 'GBP', 'AED', 'CAD'];
@@ -95,6 +107,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onSignOut,
   onResetDemo,
   onNotifyExport,
+  onNavigateHealth,
 }) => {
   const [tab, setTab] = useState<SettingsTab>('general');
   const [businessName, setBusinessName] = useState(organization.businessName);
@@ -148,7 +161,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     setSecLogsNote(null);
     try {
       const widgetIds = bots.map((b) => b.widgetId).join(',');
-      const res = await optionalAuthFetch(`/api/security/logs?widgetIds=${encodeURIComponent(widgetIds)}`);
+      const res = await optionalAuthFetch(
+        `/api/security/logs?widgetIds=${encodeURIComponent(widgetIds)}`
+      );
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
         setSecLogsNote(data?.error || 'Sign in to view server security audit events.');
@@ -231,12 +246,23 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
   return (
     <div className="space-y-6 max-w-4xl animate-panel-in">
+      <PageHeader
+        eyebrow="Workspace configuration"
+        title="Settings"
+        description="Manage brokerage profile, AI providers, usage & billing, domain security, and downloadable reports."
+      />
+
       {/* Account & Workspace Card */}
-      <section className="bg-white border border-[#E4E7EB] rounded-xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <Card padding="lg" className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="space-y-1">
-          <h2 className="font-display text-lg font-semibold text-[#111318]">
-            {organization.ownerName}
-          </h2>
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="font-display text-lg font-semibold text-[#111318]">
+              {organization.ownerName}
+            </h2>
+            <StatusTag tone={workspaceMode === 'cloud' ? 'success' : 'neutral'}>
+              {workspaceMode === 'cloud' ? 'Cloud account' : 'Demo mode'}
+            </StatusTag>
+          </div>
           <p className="text-xs text-[#6E7785]">
             {workspaceMode === 'cloud' ? userEmail : 'Local demo workspace'}
             <span className="mx-1.5 text-[#D1D5DB]" aria-hidden="true">
@@ -246,322 +272,313 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           </p>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           {workspaceMode === 'demo' ? (
             <>
-              <button
-                type="button"
+              <Button
+                variant="secondary"
+                leadingIcon={<RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />}
                 onClick={onResetDemo}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium border border-[#D1D5DB] text-[#4E5663] rounded-lg hover:text-[#111318] hover:bg-[#F8F9FA] cursor-pointer"
               >
-                <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Reset demo</span>
-              </button>
-              <button
-                type="button"
+                Reset demo
+              </Button>
+              <Button
+                variant="primary"
+                leadingIcon={<LogIn className="w-3.5 h-3.5" aria-hidden="true" />}
                 onClick={onSignIn}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-[#111318] text-white rounded-lg hover:bg-[#262B35] cursor-pointer"
               >
-                <LogIn className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Sign in with Google</span>
-              </button>
+                Sign in with Google
+              </Button>
             </>
           ) : (
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              leadingIcon={<LogOut className="w-3.5 h-3.5" aria-hidden="true" />}
               onClick={onSignOut}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium border border-[#D1D5DB] text-[#111318] rounded-lg hover:bg-[#F8F9FA] cursor-pointer"
             >
-              <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Log out</span>
-            </button>
+              Log out
+            </Button>
           )}
         </div>
-      </section>
+      </Card>
 
       {/* Settings Tabs */}
-      <div className="flex items-center overflow-x-auto">
-        <div className="inline-flex items-center gap-1 p-1 bg-[#ECEEF1] rounded-lg" role="tablist" aria-label="Settings sections">
-          {(
-            [
-              { id: 'general', label: 'Account & Profile', icon: Sliders },
-              { id: 'ai', label: 'AI Configuration', icon: Cpu },
-              { id: 'billing', label: 'Usage & Billing', icon: CreditCard },
-              { id: 'security', label: 'Security & Logs', icon: ShieldCheck },
-              { id: 'exports', label: 'Reports & Exports', icon: FileSpreadsheet },
-            ] as const
-          ).map((item) => {
-            const Icon = item.icon;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                role="tab"
-                aria-selected={tab === item.id}
-                onClick={() => setTab(item.id)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                  tab === item.id ? 'bg-white text-[#111318] shadow-xs' : 'text-[#4E5663] hover:text-[#111318]'
-                }`}
-              >
-                <Icon className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
-        </div>
+      <div className="overflow-x-auto pb-1">
+        <SegmentedTabs
+          ariaLabel="Settings sections"
+          value={tab}
+          onChange={(val) => setTab(val)}
+          options={[
+            {
+              id: 'general',
+              label: 'Account & Profile',
+              icon: <Sliders className="w-3.5 h-3.5" aria-hidden="true" />,
+            },
+            {
+              id: 'ai',
+              label: 'AI Configuration',
+              icon: <Cpu className="w-3.5 h-3.5" aria-hidden="true" />,
+            },
+            {
+              id: 'billing',
+              label: 'Usage & Billing',
+              icon: <CreditCard className="w-3.5 h-3.5" aria-hidden="true" />,
+            },
+            {
+              id: 'security',
+              label: 'Security & Logs',
+              icon: <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />,
+            },
+            {
+              id: 'exports',
+              label: 'Reports & Exports',
+              icon: <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />,
+            },
+          ]}
+        />
       </div>
 
       {/* General Profile Form */}
       {tab === 'general' && (
-        <form onSubmit={handleSave} className="bg-white border border-[#E4E7EB] rounded-xl p-6 space-y-6">
-          <div>
-            <h3 className="text-base font-semibold text-[#111318]">Business &amp; account settings</h3>
-            <p className="text-xs text-[#6E7785] mt-0.5">
-              These details personalize your dashboard, AI replies, and currency formatting.
-            </p>
-          </div>
+        <Card padding="lg">
+          <form onSubmit={handleSave} className="space-y-6">
+            <SectionHeader
+              title="Business & account settings"
+              description="These details personalize your dashboard, branded site, AI replies, and currency formatting."
+            />
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label htmlFor="prof-owner" className="block text-xs font-medium text-[#4E5663] mb-1">
-                Owner name
-              </label>
-              <input
-                id="prof-owner"
-                type="text"
-                value={ownerName}
-                onChange={(e) => setOwnerName(e.target.value)}
-                required
-                className="w-full h-10 px-3 text-sm border border-[#D1D5DB] rounded-lg focus:outline-none focus:border-[#111318]"
-              />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <FieldLabel htmlFor="prof-owner">Owner name</FieldLabel>
+                <Input
+                  id="prof-owner"
+                  type="text"
+                  value={ownerName}
+                  onChange={(e) => setOwnerName(e.target.value)}
+                  required
+                />
+              </div>
+
+              <div>
+                <FieldLabel htmlFor="prof-biz">Business name</FieldLabel>
+                <Input
+                  id="prof-biz"
+                  type="text"
+                  value={businessName}
+                  onChange={(e) => setBusinessName(e.target.value)}
+                  required
+                />
+              </div>
+
+              <div>
+                <FieldLabel htmlFor="prof-email">Business email</FieldLabel>
+                <Input
+                  id="prof-email"
+                  type="email"
+                  value={contactEmail}
+                  onChange={(e) => setContactEmail(e.target.value)}
+                />
+              </div>
+
+              <div>
+                <FieldLabel htmlFor="prof-phone">Business phone</FieldLabel>
+                <Input
+                  id="prof-phone"
+                  type="text"
+                  value={contactPhone}
+                  onChange={(e) => setContactPhone(e.target.value)}
+                  className="font-mono"
+                />
+              </div>
+
+              <div>
+                <FieldLabel htmlFor="prof-currency">Currency</FieldLabel>
+                <Select
+                  id="prof-currency"
+                  value={currency}
+                  onChange={(e) => setCurrency(e.target.value as CurrencyCode)}
+                >
+                  {CURRENCIES.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+
+              <div>
+                <FieldLabel htmlFor="prof-tz">Timezone</FieldLabel>
+                <Input
+                  id="prof-tz"
+                  type="text"
+                  value={timezone}
+                  onChange={(e) => setTimezone(e.target.value)}
+                />
+              </div>
             </div>
 
-            <div>
-              <label htmlFor="prof-biz" className="block text-xs font-medium text-[#4E5663] mb-1">
-                Business name
+            <div className="pt-4 border-t border-[#F1F3F5] space-y-3">
+              <h3 className="text-xs font-semibold text-[#111318]">Notification preferences</h3>
+              <label className="flex items-center justify-between gap-4 text-sm text-[#4E5663] cursor-pointer">
+                <span>Notify when a property sale or reservation closes</span>
+                <input
+                  type="checkbox"
+                  checked={notifySales}
+                  onChange={(e) => setNotifySales(e.target.checked)}
+                  className="w-4 h-4 accent-[#111318]"
+                />
               </label>
-              <input
-                id="prof-biz"
-                type="text"
-                value={businessName}
-                onChange={(e) => setBusinessName(e.target.value)}
-                required
-                className="w-full h-10 px-3 text-sm border border-[#D1D5DB] rounded-lg focus:outline-none focus:border-[#111318]"
-              />
+              <label className="flex items-center justify-between gap-4 text-sm text-[#4E5663] cursor-pointer">
+                <span>Notify on payment receipts and outstanding balance updates</span>
+                <input
+                  type="checkbox"
+                  checked={notifyPayments}
+                  onChange={(e) => setNotifyPayments(e.target.checked)}
+                  className="w-4 h-4 accent-[#111318]"
+                />
+              </label>
+              <label className="flex items-center justify-between gap-4 text-sm text-[#4E5663] cursor-pointer">
+                <span>Alert when monthly AI usage passes 80% of plan allowance</span>
+                <input
+                  type="checkbox"
+                  checked={notifyUsage}
+                  onChange={(e) => setNotifyUsage(e.target.checked)}
+                  className="w-4 h-4 accent-[#111318]"
+                />
+              </label>
             </div>
 
-            <div>
-              <label htmlFor="prof-email" className="block text-xs font-medium text-[#4E5663] mb-1">
-                Business email
-              </label>
-              <input
-                id="prof-email"
-                type="email"
-                value={contactEmail}
-                onChange={(e) => setContactEmail(e.target.value)}
-                className="w-full h-10 px-3 text-sm border border-[#D1D5DB] rounded-lg focus:outline-none focus:border-[#111318]"
-              />
+            <div className="pt-4 border-t border-[#F1F3F5] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="text-xs text-[#4E5663]">
+                <span className="font-semibold text-[#111318] block">
+                  Business Care &amp; Privacy Controls
+                </span>
+                <span>
+                  Manage proactive health monitoring, alert digest frequency, and diagnostics sharing.
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {onNavigateHealth && (
+                  <Button variant="secondary" onClick={onNavigateHealth}>
+                    Open Business Health
+                  </Button>
+                )}
+                <Button type="submit" variant="primary" disabled={saving}>
+                  {saving ? 'Saving...' : 'Save changes'}
+                </Button>
+              </div>
             </div>
-
-            <div>
-              <label htmlFor="prof-phone" className="block text-xs font-medium text-[#4E5663] mb-1">
-                Business phone
-              </label>
-              <input
-                id="prof-phone"
-                type="text"
-                value={contactPhone}
-                onChange={(e) => setContactPhone(e.target.value)}
-                className="w-full h-10 px-3 text-sm font-mono border border-[#D1D5DB] rounded-lg focus:outline-none focus:border-[#111318]"
-              />
-            </div>
-
-            <div>
-              <label htmlFor="prof-currency" className="block text-xs font-medium text-[#4E5663] mb-1">
-                Currency
-              </label>
-              <select
-                id="prof-currency"
-                value={currency}
-                onChange={(e) => setCurrency(e.target.value as CurrencyCode)}
-                className="w-full h-10 px-3 text-sm border border-[#D1D5DB] rounded-lg bg-white focus:outline-none focus:border-[#111318]"
-              >
-                {CURRENCIES.map((c) => (
-                  <option key={c} value={c}>
-                    {c}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label htmlFor="prof-tz" className="block text-xs font-medium text-[#4E5663] mb-1">
-                Timezone
-              </label>
-              <input
-                id="prof-tz"
-                type="text"
-                value={timezone}
-                onChange={(e) => setTimezone(e.target.value)}
-                className="w-full h-10 px-3 text-sm border border-[#D1D5DB] rounded-lg focus:outline-none focus:border-[#111318]"
-              />
-            </div>
-          </div>
-
-          <div className="pt-4 border-t border-[#F1F3F5] space-y-3">
-            <h4 className="text-xs font-semibold text-[#111318]">Notification preferences</h4>
-            <label className="flex items-center justify-between gap-4 text-sm text-[#4E5663] cursor-pointer">
-              <span>Notify when a property sale or reservation closes</span>
-              <input
-                type="checkbox"
-                checked={notifySales}
-                onChange={(e) => setNotifySales(e.target.checked)}
-                className="w-4 h-4 accent-[#111318]"
-              />
-            </label>
-            <label className="flex items-center justify-between gap-4 text-sm text-[#4E5663] cursor-pointer">
-              <span>Notify on payment receipts and outstanding balance updates</span>
-              <input
-                type="checkbox"
-                checked={notifyPayments}
-                onChange={(e) => setNotifyPayments(e.target.checked)}
-                className="w-4 h-4 accent-[#111318]"
-              />
-            </label>
-            <label className="flex items-center justify-between gap-4 text-sm text-[#4E5663] cursor-pointer">
-              <span>Alert when monthly AI usage passes 80% of plan allowance</span>
-              <input
-                type="checkbox"
-                checked={notifyUsage}
-                onChange={(e) => setNotifyUsage(e.target.checked)}
-                className="w-4 h-4 accent-[#111318]"
-              />
-            </label>
-          </div>
-
-          <div className="flex justify-end pt-2 border-t border-[#F1F3F5]">
-            <button
-              type="submit"
-              disabled={saving}
-              className="px-5 py-2 text-xs font-medium bg-[#111318] text-white rounded-lg hover:bg-[#262B35] disabled:opacity-50 cursor-pointer"
-            >
-              {saving ? 'Saving...' : 'Save changes'}
-            </button>
-          </div>
-        </form>
+          </form>
+        </Card>
       )}
 
       {/* AI Configuration */}
       {tab === 'ai' && (
-        <form onSubmit={handleSave} className="bg-white border border-[#E4E7EB] rounded-xl p-6 space-y-6">
-          <div>
-            <h3 className="text-base font-semibold text-[#111318]">Per-client AI infrastructure</h3>
-            <p className="text-xs text-[#6E7785] mt-0.5">
-              Groq runs as primary inference with automatic OpenRouter fallback. Server API keys are never exposed in client code.
-            </p>
-          </div>
+        <Card padding="lg">
+          <form onSubmit={handleSave} className="space-y-6">
+            <SectionHeader
+              title="Per-client AI infrastructure"
+              description="Groq runs as primary inference with automatic OpenRouter fallback. Server API keys are never exposed in client code."
+            />
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label htmlFor="ai-groq-model" className="block text-xs font-medium text-[#4E5663] mb-1">
-                Primary Groq model
-              </label>
-              <select
-                id="ai-groq-model"
-                value={aiSettings.groqModel}
-                onChange={(e) => setAiSettings({ ...aiSettings, groqModel: e.target.value })}
-                className="w-full h-10 px-3 text-sm bg-white border border-[#D1D5DB] rounded-lg"
-              >
-                <option value="openai/gpt-oss-20b">openai/gpt-oss-20b</option>
-                <option value="llama-3.3-70b-versatile">llama-3.3-70b-versatile</option>
-                <option value="llama-3.1-8b-instant">llama-3.1-8b-instant</option>
-                <option value="mixtral-8x7b-32768">mixtral-8x7b-32768</option>
-              </select>
-            </div>
-
-            <div>
-              <label htmlFor="ai-or-model" className="block text-xs font-medium text-[#4E5663] mb-1">
-                OpenRouter fallback model
-              </label>
-              <input
-                id="ai-or-model"
-                type="text"
-                value={aiSettings.openRouterModel}
-                onChange={(e) => setAiSettings({ ...aiSettings, openRouterModel: e.target.value })}
-                className="w-full h-10 px-3 text-sm font-mono border border-[#D1D5DB] rounded-lg"
-              />
-            </div>
-
-            <div>
-              <div className="flex items-center justify-between mb-1">
-                <label htmlFor="ai-default-temp" className="text-xs font-medium text-[#4E5663]">
-                  Default temperature
-                </label>
-                <span className="text-xs font-mono text-[#111318] tabular-nums">
-                  {aiSettings.defaultTemperature.toFixed(1)}
-                </span>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <FieldLabel htmlFor="ai-groq-model">Primary Groq model</FieldLabel>
+                <Select
+                  id="ai-groq-model"
+                  value={aiSettings.groqModel}
+                  onChange={(e) => setAiSettings({ ...aiSettings, groqModel: e.target.value })}
+                >
+                  <option value="openai/gpt-oss-20b">openai/gpt-oss-20b</option>
+                  <option value="llama-3.3-70b-versatile">llama-3.3-70b-versatile</option>
+                  <option value="llama-3.1-8b-instant">llama-3.1-8b-instant</option>
+                  <option value="mixtral-8x7b-32768">mixtral-8x7b-32768</option>
+                </Select>
               </div>
-              <input
-                id="ai-default-temp"
-                type="range"
-                min={0}
-                max={1}
-                step={0.1}
-                value={aiSettings.defaultTemperature}
-                onChange={(e) =>
-                  setAiSettings({ ...aiSettings, defaultTemperature: Number(e.target.value) })
-                }
-                className="w-full h-10 accent-[#111318]"
-              />
+
+              <div>
+                <FieldLabel htmlFor="ai-or-model">OpenRouter fallback model</FieldLabel>
+                <Input
+                  id="ai-or-model"
+                  type="text"
+                  value={aiSettings.openRouterModel}
+                  onChange={(e) =>
+                    setAiSettings({ ...aiSettings, openRouterModel: e.target.value })
+                  }
+                  className="font-mono"
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label
+                    htmlFor="ai-default-temp"
+                    className="text-xs font-medium text-[#4E5663]"
+                  >
+                    Default temperature
+                  </label>
+                  <span className="text-xs font-mono text-[#111318] tabular-nums">
+                    {aiSettings.defaultTemperature.toFixed(1)}
+                  </span>
+                </div>
+                <input
+                  id="ai-default-temp"
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.1}
+                  value={aiSettings.defaultTemperature}
+                  onChange={(e) =>
+                    setAiSettings({ ...aiSettings, defaultTemperature: Number(e.target.value) })
+                  }
+                  className="w-full h-9.5 accent-[#111318]"
+                />
+              </div>
+
+              <div>
+                <FieldLabel htmlFor="ai-msg-limit">Monthly widget message cap</FieldLabel>
+                <Input
+                  id="ai-msg-limit"
+                  type="number"
+                  min={100}
+                  max={500000}
+                  value={aiSettings.monthlyMessageLimit}
+                  onChange={(e) =>
+                    setAiSettings({
+                      ...aiSettings,
+                      monthlyMessageLimit: Number(e.target.value),
+                    })
+                  }
+                  className="font-mono"
+                />
+              </div>
             </div>
 
-            <div>
-              <label htmlFor="ai-msg-limit" className="block text-xs font-medium text-[#4E5663] mb-1">
-                Monthly widget message cap
-              </label>
-              <input
-                id="ai-msg-limit"
-                type="number"
-                min={100}
-                max={500000}
-                value={aiSettings.monthlyMessageLimit}
-                onChange={(e) =>
-                  setAiSettings({ ...aiSettings, monthlyMessageLimit: Number(e.target.value) })
-                }
-                className="w-full h-10 px-3 text-sm font-mono border border-[#D1D5DB] rounded-lg"
-              />
+            <div className="p-4 bg-[#F8F9FA] border border-[#E4E7EB] rounded-lg text-xs text-[#4E5663] space-y-1">
+              <div>
+                <span className="font-semibold text-[#111318]">Server provider status:</span>{' '}
+                {aiStatus?.groqConfigured ? 'Groq key configured' : 'GROQ_API_KEY not set'} ·{' '}
+                {aiStatus?.openRouterConfigured
+                  ? 'OpenRouter key configured'
+                  : 'OPENROUTER_API_KEY not set'}
+              </div>
+              <div>{aiStatus?.message}</div>
             </div>
-          </div>
 
-          <div className="p-4 bg-[#F8F9FA] border border-[#E4E7EB] rounded-lg text-xs text-[#4E5663] space-y-1">
-            <div>
-              <span className="font-semibold text-[#111318]">Server provider status:</span>{' '}
-              {aiStatus?.groqConfigured ? 'Groq key configured' : 'GROQ_API_KEY not set'} ·{' '}
-              {aiStatus?.openRouterConfigured ? 'OpenRouter key configured' : 'OPENROUTER_API_KEY not set'}
+            <div className="flex justify-end pt-2 border-t border-[#F1F3F5]">
+              <Button type="submit" variant="primary" disabled={saving}>
+                {saving ? 'Saving...' : 'Save AI configuration'}
+              </Button>
             </div>
-            <div>{aiStatus?.message}</div>
-          </div>
-
-          <div className="flex justify-end pt-2 border-t border-[#F1F3F5]">
-            <button
-              type="submit"
-              disabled={saving}
-              className="px-5 py-2 text-xs font-medium bg-[#111318] text-white rounded-lg hover:bg-[#262B35] disabled:opacity-50 cursor-pointer"
-            >
-              {saving ? 'Saving...' : 'Save AI configuration'}
-            </button>
-          </div>
-        </form>
+          </form>
+        </Card>
       )}
 
       {/* Subscription, Billing & AI Usage */}
       {tab === 'billing' && (
         <section className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          <div className="bg-white border border-[#E4E7EB] rounded-xl p-6 space-y-4">
-            <div>
-              <h3 className="text-base font-semibold text-[#111318]">Subscription &amp; billing</h3>
-              <p className="text-xs text-[#6E7785] mt-0.5">{organization.planName}</p>
-            </div>
+          <Card padding="lg" className="space-y-4">
+            <SectionHeader title="Subscription & billing" description={organization.planName} />
             <dl className="divide-y divide-[#F1F3F5] text-sm">
               <div className="py-2.5 flex justify-between">
                 <dt className="text-[#4E5663]">One-time setup fee</dt>
@@ -588,13 +605,13 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 </dd>
               </div>
             </dl>
-          </div>
+          </Card>
 
-          <div className="bg-white border border-[#E4E7EB] rounded-xl p-6 space-y-4">
-            <div>
-              <h3 className="text-base font-semibold text-[#111318]">AI usage statistics</h3>
-              <p className="text-xs text-[#6E7785] mt-0.5">Billing cycle: {usage.monthKey}</p>
-            </div>
+          <Card padding="lg" className="space-y-4">
+            <SectionHeader
+              title="AI usage statistics"
+              description={`Billing cycle: ${usage.monthKey}`}
+            />
 
             <div className="space-y-2">
               <div className="flex items-end justify-between">
@@ -602,7 +619,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   {billing.messagesUsed.toLocaleString()}
                 </span>
                 <span className="text-xs text-[#6E7785] tabular-nums">
-                  of {billing.includedMessages.toLocaleString()} included ({billing.utilizationPercent}%)
+                  of {billing.includedMessages.toLocaleString()} included ({billing.utilizationPercent}
+                  %)
                 </span>
               </div>
               <div className="h-2 w-full bg-[#F1F3F5] rounded-full overflow-hidden">
@@ -626,11 +644,15 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               </div>
               <div className="py-2 flex justify-between">
                 <dt className="text-[#4E5663]">OpenRouter fallback calls</dt>
-                <dd className="font-mono text-[#111318] tabular-nums">{usage.openRouterFallbackCalls}</dd>
+                <dd className="font-mono text-[#111318] tabular-nums">
+                  {usage.openRouterFallbackCalls}
+                </dd>
               </div>
               <div className="py-2 flex justify-between">
                 <dt className="text-[#4E5663]">Local preview calls</dt>
-                <dd className="font-mono text-[#111318] tabular-nums">{usage.localPreviewCalls}</dd>
+                <dd className="font-mono text-[#111318] tabular-nums">
+                  {usage.localPreviewCalls}
+                </dd>
               </div>
               <div className="py-2 flex justify-between">
                 <dt className="text-[#4E5663]">Projected monthly total</dt>
@@ -639,86 +661,98 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 </dd>
               </div>
             </dl>
-          </div>
+          </Card>
         </section>
       )}
 
       {/* Security & Audit Logs */}
       {tab === 'security' && (
         <div className="space-y-6">
-          <form onSubmit={handleSave} className="bg-white border border-[#E4E7EB] rounded-xl p-6 space-y-5">
-            <div>
-              <h3 className="text-base font-semibold text-[#111318]">Widget &amp; tenant security controls</h3>
-              <p className="text-xs text-[#6E7785] mt-0.5">
-                Server-side enforcement rules protecting embedded chatbots, lead endpoints, and multi-tenant isolation.
-              </p>
-            </div>
+          <Card padding="lg">
+            <form onSubmit={handleSave} className="space-y-5">
+              <SectionHeader
+                title="Widget & tenant security controls"
+                description="Server-side enforcement rules protecting embedded chatbots, lead endpoints, and multi-tenant isolation."
+              />
 
-            <div className="space-y-3">
-              <label className="flex items-center justify-between gap-4 text-sm text-[#4E5663] cursor-pointer">
-                <span>Enforce strict per-chatbot domain allowlist on all widget requests</span>
-                <input
-                  type="checkbox"
-                  checked={securitySettings.enforceDomainAllowlist}
-                  onChange={(e) =>
-                    setSecuritySettings({ ...securitySettings, enforceDomainAllowlist: e.target.checked })
-                  }
-                  className="w-4 h-4 accent-[#111318]"
-                />
-              </label>
-              <label className="flex items-center justify-between gap-4 text-sm text-[#4E5663] cursor-pointer">
-                <span>Reject cross-origin calls missing verified Origin / Referer headers</span>
-                <input
-                  type="checkbox"
-                  checked={securitySettings.requireOriginHeader}
-                  onChange={(e) =>
-                    setSecuritySettings({ ...securitySettings, requireOriginHeader: e.target.checked })
-                  }
-                  className="w-4 h-4 accent-[#111318]"
-                />
-              </label>
-              <label className="flex items-center justify-between gap-4 text-sm text-[#4E5663] cursor-pointer">
-                <span>Enable honeypot &amp; duplicate-lead cooldown spam protection</span>
-                <input
-                  type="checkbox"
-                  checked={securitySettings.spamProtectionEnabled}
-                  onChange={(e) =>
-                    setSecuritySettings({ ...securitySettings, spamProtectionEnabled: e.target.checked })
-                  }
-                  className="w-4 h-4 accent-[#111318]"
-                />
-              </label>
-            </div>
-
-            <div className="flex justify-end pt-2 border-t border-[#F1F3F5]">
-              <button
-                type="submit"
-                disabled={saving}
-                className="px-5 py-2 text-xs font-medium bg-[#111318] text-white rounded-lg hover:bg-[#262B35] disabled:opacity-50 cursor-pointer"
-              >
-                {saving ? 'Saving...' : 'Save security settings'}
-              </button>
-            </div>
-          </form>
-
-          <section className="bg-white border border-[#E4E7EB] rounded-xl p-6 space-y-4">
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <h3 className="text-base font-semibold text-[#111318]">Security &amp; domain event log</h3>
-                <p className="text-xs text-[#6E7785] mt-0.5">
-                  Recent domain blocks, spam rejections, duplicate lead blocks, and verified installs.
-                </p>
+              <div className="space-y-3">
+                <label className="flex items-center justify-between gap-4 text-sm text-[#4E5663] cursor-pointer">
+                  <span>Enforce strict per-chatbot domain allowlist on all widget requests</span>
+                  <input
+                    type="checkbox"
+                    checked={securitySettings.enforceDomainAllowlist}
+                    onChange={(e) =>
+                      setSecuritySettings({
+                        ...securitySettings,
+                        enforceDomainAllowlist: e.target.checked,
+                      })
+                    }
+                    className="w-4 h-4 accent-[#111318]"
+                  />
+                </label>
+                <label className="flex items-center justify-between gap-4 text-sm text-[#4E5663] cursor-pointer">
+                  <span>
+                    Reject cross-origin calls missing verified Origin / Referer headers
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={securitySettings.requireOriginHeader}
+                    onChange={(e) =>
+                      setSecuritySettings({
+                        ...securitySettings,
+                        requireOriginHeader: e.target.checked,
+                      })
+                    }
+                    className="w-4 h-4 accent-[#111318]"
+                  />
+                </label>
+                <label className="flex items-center justify-between gap-4 text-sm text-[#4E5663] cursor-pointer">
+                  <span>
+                    Enable honeypot &amp; duplicate-lead cooldown spam protection
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={securitySettings.spamProtectionEnabled}
+                    onChange={(e) =>
+                      setSecuritySettings({
+                        ...securitySettings,
+                        spamProtectionEnabled: e.target.checked,
+                      })
+                    }
+                    className="w-4 h-4 accent-[#111318]"
+                  />
+                </label>
               </div>
-              <button
-                type="button"
-                onClick={loadSecurityLogs}
-                disabled={secLogsLoading}
-                className="h-8 px-3 inline-flex items-center gap-1.5 text-xs font-medium border border-[#D1D5DB] rounded-lg hover:bg-[#F8F9FA] cursor-pointer"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${secLogsLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
-                <span>Refresh</span>
-              </button>
-            </div>
+
+              <div className="flex justify-end pt-2 border-t border-[#F1F3F5]">
+                <Button type="submit" variant="primary" disabled={saving}>
+                  {saving ? 'Saving...' : 'Save security settings'}
+                </Button>
+              </div>
+            </form>
+          </Card>
+
+          <Card padding="lg" className="space-y-4">
+            <SectionHeader
+              title="Security & domain event log"
+              description="Recent domain blocks, spam rejections, duplicate lead blocks, and verified installs."
+              action={
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={loadSecurityLogs}
+                  disabled={secLogsLoading}
+                  leadingIcon={
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${secLogsLoading ? 'animate-spin' : ''}`}
+                      aria-hidden="true"
+                    />
+                  }
+                >
+                  Refresh
+                </Button>
+              }
+            />
 
             {secLogsNote && (
               <div className="p-3 bg-[#F8F9FA] border border-[#E4E7EB] rounded-lg text-xs text-[#4E5663]">
@@ -749,16 +783,13 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 ))}
               </div>
             )}
-          </section>
+          </Card>
         </div>
       )}
 
       {/* Financial Statements & Property Listings Export Center */}
       {tab === 'exports' && (
-        <section
-          aria-labelledby="profile-exports-heading"
-          className="bg-white border border-[#E4E7EB] rounded-xl p-6 space-y-5"
-        >
+        <Card padding="lg" aria-labelledby="profile-exports-heading" className="space-y-5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h3 id="profile-exports-heading" className="text-base font-semibold text-[#111318]">
@@ -769,20 +800,23 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               </p>
             </div>
 
-            <div className="flex items-center gap-2">
-              <label htmlFor="statement-period-select" className="text-xs font-medium text-[#4E5663]">
+            <div className="flex items-center gap-2 shrink-0">
+              <label
+                htmlFor="statement-period-select"
+                className="text-xs font-medium text-[#4E5663] whitespace-nowrap"
+              >
                 Statement period
               </label>
-              <select
+              <Select
                 id="statement-period-select"
                 value={statementPeriod}
                 onChange={(e) => setStatementPeriod(e.target.value as StatementPeriod)}
-                className="h-9 px-3 text-xs font-medium bg-white border border-[#D5DAE2] rounded-lg text-[#111318] focus:outline-none focus:border-[#111318]"
+                className="w-auto min-w-[140px] h-9 text-xs font-medium"
               >
                 <option value="all">All time</option>
                 <option value="this_month">This month</option>
                 <option value="last_30_days">Last 30 days</option>
-              </select>
+              </Select>
             </div>
           </div>
 
@@ -808,7 +842,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             <div className="bg-[#F8F9FA] border border-[#E4E7EB] rounded-lg px-3.5 py-2.5">
               <div className="text-[11px] text-[#6E7785]">Records included</div>
               <div className="text-sm font-semibold text-[#111318] tabular-nums mt-0.5">
-                {statementPreview.totalProperties} listings · {statementPreview.filteredTransactions.length} tx
+                {statementPreview.totalProperties} listings ·{' '}
+                {statementPreview.filteredTransactions.length} tx
               </div>
             </div>
           </div>
@@ -825,24 +860,28 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
+                <Button
+                  variant="secondary"
+                  size="sm"
                   onClick={() => handleExport('statement_csv')}
                   aria-label="Download Financial Statement CSV"
-                  className="flex-1 min-w-[130px] h-9 px-3 inline-flex items-center justify-center gap-1.5 text-xs font-medium bg-white border border-[#D5DAE2] text-[#111318] rounded-lg hover:border-[#111318] transition-colors cursor-pointer"
+                  leadingIcon={
+                    <FileSpreadsheet className="w-3.5 h-3.5 text-[#0F766E]" aria-hidden="true" />
+                  }
+                  className="flex-1 min-w-[130px]"
                 >
-                  <FileSpreadsheet className="w-3.5 h-3.5 text-[#0F766E]" aria-hidden="true" />
-                  <span>Download CSV</span>
-                </button>
-                <button
-                  type="button"
+                  Download CSV
+                </Button>
+                <Button
+                  variant="primary"
+                  size="sm"
                   onClick={() => handleExport('statement_pdf')}
                   aria-label="Download Financial Statement PDF"
-                  className="flex-1 min-w-[130px] h-9 px-3 inline-flex items-center justify-center gap-1.5 text-xs font-medium bg-[#111318] text-white rounded-lg hover:bg-[#262B35] transition-colors cursor-pointer"
+                  leadingIcon={<Download className="w-3.5 h-3.5" aria-hidden="true" />}
+                  className="flex-1 min-w-[130px]"
                 >
-                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Download PDF</span>
-                </button>
+                  Download PDF
+                </Button>
               </div>
             </div>
 
@@ -857,24 +896,28 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
+                <Button
+                  variant="secondary"
+                  size="sm"
                   onClick={() => handleExport('listings_csv')}
                   aria-label="Download Property Listings CSV"
-                  className="flex-1 min-w-[130px] h-9 px-3 inline-flex items-center justify-center gap-1.5 text-xs font-medium bg-white border border-[#D5DAE2] text-[#111318] rounded-lg hover:border-[#111318] transition-colors cursor-pointer"
+                  leadingIcon={
+                    <FileSpreadsheet className="w-3.5 h-3.5 text-[#0F766E]" aria-hidden="true" />
+                  }
+                  className="flex-1 min-w-[130px]"
                 >
-                  <FileSpreadsheet className="w-3.5 h-3.5 text-[#0F766E]" aria-hidden="true" />
-                  <span>Download CSV</span>
-                </button>
-                <button
-                  type="button"
+                  Download CSV
+                </Button>
+                <Button
+                  variant="primary"
+                  size="sm"
                   onClick={() => handleExport('listings_pdf')}
                   aria-label="Download Property Listings PDF"
-                  className="flex-1 min-w-[130px] h-9 px-3 inline-flex items-center justify-center gap-1.5 text-xs font-medium bg-[#111318] text-white rounded-lg hover:bg-[#262B35] transition-colors cursor-pointer"
+                  leadingIcon={<Download className="w-3.5 h-3.5" aria-hidden="true" />}
+                  className="flex-1 min-w-[130px]"
                 >
-                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Download PDF</span>
-                </button>
+                  Download PDF
+                </Button>
               </div>
             </div>
           </div>
@@ -884,7 +927,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               {exportStatus}
             </p>
           )}
-        </section>
+        </Card>
       )}
     </div>
   );

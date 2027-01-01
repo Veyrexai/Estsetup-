@@ -62,3 +62,35 @@ test('isSafePublicVerificationHost blocks cloud metadata and private IP ranges',
   assert.equal(isSafePublicVerificationHost('mercerhomes.com').safe, true);
   assert.equal(isSafePublicVerificationHost('localhost').safe, true);
 });
+
+import { isSafeHttpUrl, syncTenantHealthSnapshot, listSupportCasesForOrg } from './businessCareStore.ts';
+
+test('isSafeHttpUrl rejects javascript and data protocols for video meeting links', () => {
+  assert.equal(isSafeHttpUrl('https://meet.estsetup.com/room-101'), true);
+  assert.equal(isSafeHttpUrl('http://localhost:3000/room'), true);
+  assert.equal(isSafeHttpUrl('javascript:alert(1)'), false);
+  assert.equal(isSafeHttpUrl('data:text/html,<script>alert(1)</script>'), false);
+});
+
+test('syncTenantHealthSnapshot respects allowSupportDiagnostics opt-out and prevents cross-tenant case creation', () => {
+  const res = syncTenantHealthSnapshot({
+    orgId: 'org-private-no-diag',
+    businessName: 'Private Estates',
+    ownerName: 'Priya',
+    contactEmail: 'priya@private.example',
+    overallStatus: 'Critical',
+    onboardingCompletionPercent: 40,
+    openIssuesCount: 2,
+    criticalCount: 1,
+    highCount: 1,
+    unfollowedLeadsCount: 4,
+    errorCount7d: 0,
+    allowSupportDiagnostics: false,
+    monitoringDisclosedAt: new Date().toISOString(),
+    topSignals: [],
+    lastSyncedAt: new Date().toISOString(),
+  });
+  assert.equal(res.autoFlaggedCases.length, 0);
+  assert.equal(listSupportCasesForOrg('org-private-no-diag').length, 0);
+});
+

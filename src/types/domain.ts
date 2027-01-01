@@ -41,6 +41,9 @@ export type AuditEntityType =
   | 'website_bot'
   | 'settings'
   | 'subscription'
+  | 'consultation'
+  | 'support_case'
+  | 'business_health'
   | 'system';
 
 export type BotPersonality = 'professional' | 'friendly' | 'concise' | 'luxury';
@@ -60,6 +63,81 @@ export interface OrganizationSecuritySettings {
   enforceDomainAllowlist: boolean;
   requireOriginHeader: boolean;
   spamProtectionEnabled: boolean;
+}
+
+export interface CareNotificationPreferences {
+  enableHealthMonitoring: boolean;
+  enableProactiveAlerts: boolean;
+  digestFrequency: 'realtime' | 'daily' | 'weekly';
+  allowSupportDiagnostics: boolean;
+  monitoringDisclosedAt: string;
+}
+
+export interface OnboardingProgressState {
+  completedStepIds: string[];
+  dismissedGuide: boolean;
+  lastGuidedAt?: string;
+}
+
+export type WebsiteTemplateId = 'luxury' | 'modern' | 'minimal' | 'corporate' | 'agent';
+
+export type WebsiteFontPairing = 'editorial' | 'modern' | 'geometric' | 'classic';
+
+export type WebsiteSectionType = 'hero' | 'featured' | 'listings' | 'about' | 'contact' | 'footer';
+
+export interface WebsiteSectionConfig {
+  id: string;
+  type: WebsiteSectionType;
+  label: string;
+  visible: boolean;
+}
+
+export interface WebsiteNavLink {
+  id: string;
+  label: string;
+  target: string;
+  visible: boolean;
+}
+
+export interface WebsiteSocialLinks {
+  instagram?: string;
+  facebook?: string;
+  linkedin?: string;
+  youtube?: string;
+  twitter?: string;
+  whatsapp?: string;
+}
+
+export interface PropertyWebsiteConfig {
+  slug: string;
+  headline: string;
+  tagline: string;
+  aboutText: string;
+  logoUrl: string;
+  brandColor: string;
+  accentColor: string;
+  contactEmail: string;
+  contactPhone: string;
+  officeAddress: string;
+  customDomain: string;
+  seoTitle: string;
+  seoDescription: string;
+  published: boolean;
+  featuredWidgetId: string;
+  templateId?: WebsiteTemplateId;
+  fontPairing?: WebsiteFontPairing;
+  businessDisplayName?: string;
+  faviconUrl?: string;
+  heroImageUrl?: string;
+  heroCtaText?: string;
+  featuredHeading?: string;
+  footerText?: string;
+  navLinks?: WebsiteNavLink[];
+  sections?: WebsiteSectionConfig[];
+  socialLinks?: WebsiteSocialLinks;
+  hasUnpublishedDraft?: boolean;
+  draftConfigJson?: string;
+  updatedAt: string;
 }
 
 export interface Organization {
@@ -83,6 +161,9 @@ export interface Organization {
   notifyUsage: boolean;
   aiSettings?: OrganizationAiSettings;
   securitySettings?: OrganizationSecuritySettings;
+  propertyWebsite?: PropertyWebsiteConfig;
+  carePreferences?: CareNotificationPreferences;
+  onboardingState?: OnboardingProgressState;
   createdAt: string;
   updatedAt: string;
 }
@@ -130,6 +211,14 @@ export interface Property {
   sellerEmail?: string;
   sellerPhone?: string;
   description: string;
+  bedrooms?: number;
+  bathrooms?: number;
+  landSize?: string;
+  floorArea?: string;
+  amenities?: string[];
+  features?: string[];
+  featured?: boolean;
+  published?: boolean;
   imageUrl: string;
   imageCount?: number;
   soldMonth: string; // YYYY-MM or ''
@@ -250,8 +339,17 @@ export interface PublicPropertyListing {
   propertyType: PropertyType;
   price: number;
   status: PropertyStatus;
+  bedrooms?: number;
+  bathrooms?: number;
+  landSize?: string;
+  floorArea?: string;
+  amenities?: string[];
+  features?: string[];
+  featured?: boolean;
+  published?: boolean;
   description: string;
   imageUrl: string;
+  galleryUrls?: string[];
 }
 
 export interface PublicWidgetSnapshot {
@@ -277,6 +375,106 @@ export interface PublicWidgetSnapshot {
   monthlyMessageLimit?: number;
   publicListings: PublicPropertyListing[];
   updatedAt: string;
+}
+
+export interface PublicSiteSnapshot {
+  slug: string;
+  businessName: string;
+  headline: string;
+  tagline: string;
+  aboutText: string;
+  logoUrl: string;
+  brandColor: string;
+  accentColor: string;
+  contactEmail: string;
+  contactPhone: string;
+  officeAddress: string;
+  customDomain: string;
+  seoTitle: string;
+  seoDescription: string;
+  published: boolean;
+  featuredWidgetId: string;
+  currency: CurrencyCode;
+  templateId?: WebsiteTemplateId;
+  fontPairing?: WebsiteFontPairing;
+  faviconUrl?: string;
+  heroImageUrl?: string;
+  heroCtaText?: string;
+  featuredHeading?: string;
+  footerText?: string;
+  navLinks?: WebsiteNavLink[];
+  sections?: WebsiteSectionConfig[];
+  socialLinks?: WebsiteSocialLinks;
+  publicListings: PublicPropertyListing[];
+  widget?: Omit<PublicWidgetSnapshot, 'allowedDomains'>;
+  updatedAt: string;
+}
+
+export type InquiryStatus = 'NEW' | 'CONTACTED' | 'FOLLOW_UP' | 'QUALIFIED' | 'CLOSED' | 'LOST';
+
+export type InboxConversationStatus = 'open' | 'pending' | 'replied' | 'closed';
+
+export type InboxChannel = 'website' | 'email' | 'whatsapp';
+
+export interface InboxMessage {
+  id: string;
+  senderRole: 'visitor' | 'owner' | 'system';
+  senderName: string;
+  channel: InboxChannel;
+  body: string;
+  deliveryStatus: 'delivered' | 'failed';
+  aiAssisted?: boolean;
+  approvedByOwner?: boolean;
+  createdAt: string;
+}
+
+export interface InboxInternalNote {
+  id: string;
+  authorName: string;
+  body: string;
+  createdAt: string;
+}
+
+export interface InboxThread {
+  id: string;
+  orgId: string;
+  siteSlug: string;
+  widgetId: string;
+  customerName: string;
+  customerEmail: string;
+  customerPhone: string;
+  propertyId: string;
+  propertyName: string;
+  preferredDate?: string;
+  inquirySource: string;
+  status: InboxConversationStatus;
+  leadStatus: InquiryStatus;
+  assignedTo: string;
+  followUpAt: string;
+  unreadCount: number;
+  lastMessagePreview: string;
+  lastMessageAt: string;
+  messages: InboxMessage[];
+  internalNotes: InboxInternalNote[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface InboxAiSuggestion {
+  suggestedReply: string;
+  conversationSummary: string;
+  buyerRequirements: string[];
+  suggestedFollowUp: string;
+  citedPropertyNames: string[];
+  grounded: boolean;
+  requiresApproval: boolean;
+  provider: string;
+}
+
+export interface InboxChannelAvailability {
+  website: { configured: boolean; label: string; detail: string };
+  email: { configured: boolean; label: string; detail: string };
+  whatsapp: { configured: boolean; label: string; detail: string };
 }
 
 export type StructuredToolName =
@@ -323,8 +521,10 @@ export interface ProposedOperation {
   clientEmail?: string;
   clientPhone?: string;
   description?: string;
+  bedrooms?: number;
+  bathrooms?: number;
+  missingFields?: string[];
   filterStatus?: PropertyStatus;
-  // Lead / contact tool fields
   leadName?: string;
   leadEmail?: string;
   leadPhone?: string;
@@ -332,7 +532,6 @@ export interface ProposedOperation {
   budget?: number;
   preferredDate?: string;
   notes?: string;
-  // Transaction tool fields
   transactionType?: TransactionType;
   paymentMethod?: FinancialTransaction['paymentMethod'];
   referenceCode?: string;
@@ -492,8 +691,173 @@ export interface BusinessInsight {
   tone: 'positive' | 'neutral' | 'attention';
 }
 
+// ---- BUSINESS CARE AI, ONBOARDING, CONSULTATIONS & CUSTOMER SUCCESS ----
+
+export type HealthIssueSeverity = 'critical' | 'high' | 'medium' | 'low';
+
+export type HealthIssueCategory =
+  | 'incomplete_listing'
+  | 'missing_property_info'
+  | 'unfollowed_inquiry'
+  | 'stale_lead'
+  | 'inconsistent_status'
+  | 'missing_business_contact'
+  | 'website_setup'
+  | 'sales_anomaly'
+  | 'application_errors'
+  | 'incomplete_onboarding';
+
+export interface BusinessHealthIssue {
+  id: string;
+  ruleKey: string;
+  category: HealthIssueCategory;
+  severity: HealthIssueSeverity;
+  title: string;
+  description: string;
+  businessImpact: string;
+  recommendedAction: string;
+  targetRoute: AppRoute;
+  evidenceCount: number;
+  evidenceItems: string[];
+  signalSource: 'ai_audit';
+  status: 'open' | 'resolved';
+  detectedAt: string;
+  resolvedAt?: string;
+}
+
+export interface OnboardingMilestone {
+  id: string;
+  stepNumber: number;
+  title: string;
+  plainSummary: string;
+  completed: boolean;
+  targetRoute: AppRoute;
+  actionLabel: string;
+}
+
+export interface BusinessHealthReport {
+  orgId: string;
+  overallStatus: 'Strong' | 'Needs Attention' | 'Critical';
+  summaryHeadline: string;
+  proactivePrompt: string | null;
+  openIssues: BusinessHealthIssue[];
+  completedImprovements: Array<{
+    id: string;
+    title: string;
+    detail: string;
+    completedAt: string;
+  }>;
+  onboardingMilestones: OnboardingMilestone[];
+  onboardingCompletionPercent: number;
+  counts: {
+    critical: number;
+    high: number;
+    medium: number;
+    low: number;
+    totalOpen: number;
+    resolvedCount: number;
+  };
+  auditedAt: string;
+}
+
+export interface AppErrorEvent {
+  id: string;
+  orgId: string;
+  surface: string;
+  errorCode: string;
+  message: string;
+  occurredAt: string;
+}
+
+export type ConsultationCategory =
+  | 'Onboarding & First Setup'
+  | 'Property Portfolio & Pricing'
+  | 'Branded Website & Domain'
+  | 'Lead Follow-Up & Conversion'
+  | 'Sales & Financial Tracking'
+  | 'Technical Support';
+
+export type ConsultationStatus =
+  | 'requested'
+  | 'confirmed'
+  | 'rescheduled'
+  | 'completed'
+  | 'cancelled';
+
+export interface ConsultationSlot {
+  slotId: string;
+  date: string; // YYYY-MM-DD
+  startTime: string; // HH:mm
+  endTime: string;
+  timezone: string;
+  available: boolean;
+}
+
+export interface ConsultationBooking {
+  id: string;
+  orgId: string;
+  businessName: string;
+  requesterName: string;
+  requesterEmail: string;
+  requesterPhone: string;
+  category: ConsultationCategory;
+  date: string; // YYYY-MM-DD
+  timeSlot: string; // HH:mm
+  timezone: string;
+  notes: string;
+  status: ConsultationStatus;
+  confirmationCode: string;
+  videoMeetingUrl: string;
+  videoProviderConfigured: boolean;
+  assignedSpecialist: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type SupportCaseOrigin = 'customer_request' | 'ai_signal';
+export type SupportCaseStatus = 'open' | 'in_review' | 'waiting_customer' | 'resolved';
+export type SupportCaseCategory =
+  | 'Repeated Technical Failures'
+  | 'Incomplete Onboarding'
+  | 'Operational Issue'
+  | 'Customer Assistance Request'
+  | 'Unresolved Portfolio Alert';
+
+export interface SupportCaseActivity {
+  id: string;
+  actor: string;
+  actorRole: 'customer' | 'support_rep' | 'platform_admin' | 'ai_monitor';
+  note: string;
+  createdAt: string;
+}
+
+export interface SupportCase {
+  id: string;
+  orgId: string;
+  businessName: string;
+  contactEmail: string;
+  category: SupportCaseCategory;
+  severity: HealthIssueSeverity;
+  origin: SupportCaseOrigin;
+  humanVerified: boolean;
+  requiresHumanReview: boolean;
+  title: string;
+  supportingEvidence: string[];
+  recommendedNextAction: string;
+  status: SupportCaseStatus;
+  assignedRep: string;
+  linkedIssueId?: string;
+  activityHistory: SupportCaseActivity[];
+  createdAt: string;
+  updatedAt: string;
+}
+
 export type AppRoute =
   | 'home'
+  | 'health'
+  | 'consultations'
+  | 'website'
+  | 'inbox'
   | 'chatbots'
   | 'bot'
   | 'conversations'
@@ -508,4 +872,4 @@ export type AppRoute =
   | 'admin';
 
 export type WorkspaceMode = 'demo' | 'cloud';
-export type SurfaceMode = 'landing' | 'workspace' | 'widget';
+export type SurfaceMode = 'landing' | 'workspace' | 'widget' | 'site';

@@ -8,6 +8,29 @@ import type {
 } from '../types/domain';
 import { calculatePortfolioStats, formatCurrency, getMonthKey } from './businessLogic';
 
+export function parseBedroomCount(text: string): number | undefined {
+  const wordMap: Record<string, number> = {
+    one: 1,
+    two: 2,
+    three: 3,
+    four: 4,
+    five: 5,
+    six: 6,
+    seven: 7,
+    eight: 8,
+  };
+  const numMatch = text.match(/\b(\d{1,2})\s*-?\s*(?:bed(?:room)?s?|br)\b/i);
+  if (numMatch) {
+    const val = Number(numMatch[1]);
+    return Number.isFinite(val) && val > 0 ? val : undefined;
+  }
+  const wordMatch = text.match(/\b(one|two|three|four|five|six|seven|eight)\s*-?\s*(?:bed(?:room)?s?|br)\b/i);
+  if (wordMatch) {
+    return wordMap[wordMatch[1].toLowerCase()];
+  }
+  return undefined;
+}
+
 export function parseDollarAmount(text: string): number | null {
   const explicitMatch =
     text.match(/\$\s*(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?\s*(k|m|million|thousand)?/i) ||
@@ -15,7 +38,8 @@ export function parseDollarAmount(text: string): number | null {
 
   let match: RegExpMatchArray | null = explicitMatch;
   if (!match) {
-    match = text.match(/(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?\s*(k|m|million|thousand)?/i);
+    const cleaned = text.replace(/\b\d{1,2}\s*-?\s*(?:bed(?:room)?s?|bath(?:room)?s?|br|ba)\b/gi, '');
+    match = cleaned.match(/(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?\s*(k|m|million|thousand)?/i);
   }
   if (!match) return null;
   const whole = match[1].replace(/,/g, '');
@@ -194,42 +218,72 @@ export function parseLocalBusinessCommand(
     };
   }
 
-  // 4. List/show properties query -> search_properties
-  if (/(show me|list|what are|which).*propert|available propert|sold propert|reserved propert/i.test(lower)) {
+  // 4. List/show properties query with status, type, bedroom, location, and budget filters -> search_properties
+  if (
+    /(show me|list|find|what are|which|search)\b.*\b(propert(?:y|ies)|houses?|homes?|villas?|apartments?|lofts?|duplex(?:es)?|penthouses?|commercial|land)\b/i.test(
+      lower
+    ) ||
+    /\b(available|sold|reserved)\s+(propert(?:y|ies)|houses?|homes?|villas?|apartments?|listings?)\b/i.test(lower)
+  ) {
     let filterStatus: PropertyStatus | undefined;
     if (lower.includes('available')) filterStatus = 'Available';
     else if (lower.includes('reserved')) filterStatus = 'Reserved';
     else if (lower.includes('sold')) filterStatus = 'Sold';
 
-    const matched = filterStatus
-      ? properties.filter((p) => p.status === filterStatus)
-      : properties;
+    let filterType: PropertyType | undefined;
+    if (/\bhouse(s)?\b/i.test(lower)) filterType = 'House';
+    else if (/\bvilla(s)?\b/i.test(lower)) filterType = 'Villa';
+    else if (/\b(apartment|loft|condo)(s)?\b/i.test(lower)) filterType = 'Apartment';
+    else if (/\bduplex(es)?\b/i.test(lower)) filterType = 'Duplex';
+    else if (/\bpenthouse(s)?\b/i.test(lower)) filterType = 'Penthouse';
+    else if (/\bcommercial\b/i.test(lower)) filterType = 'Commercial';
+    else if (/\bland\b/i.test(lower)) filterType = 'Land';
+
+    const maxMatch = text.match(/(?:under|below|less\s+than|max(?:imum)?)\s*(\$?\s*[\d,]+(?:\.\d{1,2})?\s*(?:k|m|million|thousand)?)/i);
+    const maxPrice = maxMatch ? parseDollarAmount(maxMatch[1]) : null;
+    const minBedrooms = parseBedroomCount(text);
+
+    const locMatch = text.match(/\bin\s+([a-zA-Z][a-zA-Z\s.-]{1,40})(?=\s+(?:under|below|for|with)\b|$|[.?])/i);
+    const locTerm = locMatch ? locMatch[1].trim().toLowerCase() : '';
+
+    const matched = properties.filter((p) => {
+      if (filterStatus && p.status !== filterStatus) return false;
+      if (filterType && p.propertyType !== filterType) return false;
+      if (maxPrice !== null && p.price > maxPrice) return false;
+      if (minBedrooms !== undefined && (p.bedrooms ?? 0) < minBedrooms) return false;
+      if (locTerm && !`${p.name} ${p.address}`.toLowerCase().includes(locTerm)) return false;
+      return true;
+    });
 
     if (matched.length === 0) {
       return {
         intent: 'query_properties',
         toolName: 'search_properties',
-        reply: filterStatus
-          ? `You currently have no ${filterStatus.toLowerCase()} properties in your portfolio.`
-          : 'Your portfolio currently has no properties.',
+        reply: `No ${filterStatus ? filterStatus.toLowerCase() + ' ' : ''}${filterType ? filterType.toLowerCase() + ' ' : ''}properties matched${maxPrice !== null ? ` under ${formatCurrency(maxPrice, currency)}` : ''}${locTerm ? ` in ${locMatch?.[1].trim()}` : ''}.`,
       };
     }
 
     const lines = matched
       .slice(0, 10)
-      .map((p) => `• ${p.name} (#${p.code}) — ${formatCurrency(p.price, currency)} · ${p.status} · ${p.paymentStatus}`)
+      .map((p) => {
+        const specs = [p.bedrooms ? `${p.bedrooms} BR` : '', p.bathrooms ? `${p.bathrooms} BA` : '']
+          .filter(Boolean)
+          .join(' / ');
+        return `• ${p.name} (#${p.code}) — ${formatCurrency(p.price, currency)} · ${p.status}${specs ? ` · ${specs}` : ''} · ${p.address}`;
+      })
       .join('\n');
 
     return {
       intent: 'query_properties',
       toolName: 'search_properties',
-      reply: `Found ${matched.length} ${filterStatus ? filterStatus.toLowerCase() + ' ' : ''}${matched.length === 1 ? 'property' : 'properties'}:\n${lines}`,
+      reply: `Found ${matched.length} ${filterStatus ? filterStatus.toLowerCase() + ' ' : ''}${matched.length === 1 ? 'listing' : 'listings'}${maxPrice !== null ? ` under ${formatCurrency(maxPrice, currency)}` : ''}:\n${lines}`,
     };
   }
 
   // 5. Add a new property -> create_property
   if (/\b(add|create|new|list)\b.*\b(property|house|villa|apartment|loft|duplex|penthouse|commercial|land)\b/i.test(lower)) {
-    const forMatch = text.match(/(?:for|priced\s+at)\s*(\$?\s*[\d,]+(?:\.\d{1,2})?\s*(?:k|m|million|thousand)?)/i);
+    const forMatch = text.match(/(?:for|priced\s+at|at)\s*(\$?\s*[\d,]+(?:\.\d{1,2})?\s*(?:k|m|million|thousand))/i)
+      || text.match(/(?:for|priced\s+at)\s*(\$?\s*[\d,]+(?:\.\d{1,2})?\s*(?:k|m|million|thousand)?)/i);
     const dollarMatch = text.match(/\$\s*[\d,]+(?:\.\d{1,2})?\s*(?:k|m|million|thousand)?/i);
     const price = forMatch
       ? parseDollarAmount(forMatch[1])
@@ -237,45 +291,47 @@ export function parseLocalBusinessCommand(
         ? parseDollarAmount(dollarMatch[0])
         : null;
 
-    const addrMatch = text.match(/\bat\s+([^,]+?)(?=\s+(?:for|priced|with)\b|$|[.])/i);
+    const addrMatch =
+      text.match(/\b(?:at|in)\s+([^,.]+?)(?=\s+(?:for|priced|with|listing)\b|$|[.])/i);
     const address = addrMatch ? addrMatch[1].trim() : '';
-
-    if (!address) {
-      return {
-        intent: 'add_property_error',
-        toolName: 'create_property',
-        reply: 'I need an address to create the property. Try: "Add a new property at 25 Lake Road for $200,000."',
-      };
-    }
-
-    if (price === null || price <= 0) {
-      return {
-        intent: 'add_property_error',
-        toolName: 'create_property',
-        reply: `Please include a valid price for ${address}. Try: "Add a new property at ${address} for $200,000."`,
-      };
-    }
-
+    const bedrooms = parseBedroomCount(text);
     const propertyType = inferPropertyType(text);
-    const name = cleanNameFromAddress(address);
+
+    if (!address || price === null || price <= 0) {
+      const missing: string[] = [];
+      if (!address) missing.push('location / street address');
+      if (price === null || price <= 0) missing.push('listing price');
+      return {
+        intent: 'add_property_error',
+        toolName: 'create_property',
+        reply: `To add this listing cleanly, please provide the ${missing.join(' and ')} (for example: "Add a new three-bedroom house in Kandy for 25 million"). You can also upload up to 10 property photos in My Properties right after saving.`,
+      };
+    }
+
+    const baseLocation = cleanNameFromAddress(address);
+    const name =
+      bedrooms && !baseLocation.toLowerCase().includes(propertyType.toLowerCase())
+        ? `${baseLocation} ${bedrooms}BR ${propertyType}`
+        : baseLocation;
 
     return {
       intent: 'add_property',
       toolName: 'create_property',
-      reply: `I'm ready to add "${name}" (${propertyType}) at ${address} listed for ${formatCurrency(price, currency)}. Please review and confirm to save this listing.`,
+      reply: `Ready to add "${name}" (${propertyType}${bedrooms ? `, ${bedrooms} bedrooms` : ''}) at ${address} listed for ${formatCurrency(price, currency)}. Please confirm to save—you can upload property photos directly from My Properties afterwards.`,
       operation: {
         type: 'add_property',
         toolName: 'create_property',
         propertyName: name,
         address,
         propertyType,
+        bedrooms,
         price,
         status: 'Available',
         paymentStatus: 'Unpaid',
         paymentAmount: 0,
         requiresConfirmation: true,
         confirmationReason: 'Adding a new asset updates your portfolio value and active inventory.',
-        summary: `Add ${name} (${propertyType}) · ${formatCurrency(price, currency)}`,
+        summary: `Add ${name}${bedrooms ? ` (${bedrooms} BR)` : ''} · ${formatCurrency(price, currency)}`,
       },
     };
   }

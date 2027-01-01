@@ -5,7 +5,13 @@ interface State {
   message: string;
 }
 
-export class ErrorBoundary extends React.Component<{ children: React.ReactNode }, State> {
+export class ErrorBoundary extends React.Component<
+  {
+    children: React.ReactNode;
+    onReportError?: (surface: string, errorCode: string, message: string) => void;
+  },
+  State
+> {
   state: State = { hasError: false, message: '' };
 
   static getDerivedStateFromError(error: Error): State {
@@ -17,6 +23,15 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
 
   componentDidCatch(error: Error): void {
     console.error('ESTSETUP ErrorBoundary caught:', error);
+    try {
+      this.props.onReportError?.(
+        'workspace_render',
+        'REACT_RENDER_ERROR',
+        error?.message || 'Unexpected rendering error'
+      );
+    } catch {
+      // Never throw inside error reporting
+    }
   }
 
   render() {

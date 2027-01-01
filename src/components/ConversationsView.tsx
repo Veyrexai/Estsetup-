@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  ArrowLeft,
   ArrowRight,
   CheckCircle2,
   Globe,
@@ -11,6 +12,7 @@ import {
 } from 'lucide-react';
 import type { VisitorConversation, WebsiteBotConfig } from '../types/domain';
 import { formatRelativeDate } from '../lib/businessLogic';
+import { Button, Card, EmptyState, Input, PageHeader, Select } from './ui';
 
 interface ConversationsViewProps {
   conversations: VisitorConversation[];
@@ -31,6 +33,7 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
   const [botFilter, setBotFilter] = useState<string>(initialBotFilter);
   const [leadFilter, setLeadFilter] = useState<'all' | 'lead' | 'browsing'>('all');
   const [selectedId, setSelectedId] = useState<string>(conversations[0]?.id ?? '');
+  const [mobileShowThread, setMobileShowThread] = useState(false);
   const [syncing, setSyncing] = useState(false);
 
   const filtered = useMemo(() => {
@@ -55,8 +58,7 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
     });
   }, [conversations, search, botFilter, leadFilter]);
 
-  const activeConversation =
-    filtered.find((c) => c.id === selectedId) ?? filtered[0] ?? null;
+  const activeConversation = filtered.find((c) => c.id === selectedId) ?? filtered[0] ?? null;
 
   async function handleSync() {
     setSyncing(true);
@@ -69,85 +71,104 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
 
   return (
     <div className="space-y-5 animate-panel-in">
-      {/* Toolbar */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-        <div className="flex flex-1 flex-wrap items-center gap-2.5">
-          <div className="relative flex-1 min-w-[220px]">
-            <Search
-              className="w-4 h-4 text-[#86909C] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-              aria-hidden="true"
-            />
-            <label htmlFor="conv-search" className="sr-only">
-              Search visitor conversations
-            </label>
-            <input
-              id="conv-search"
-              type="search"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search visitors, domains, or message text..."
-              className="w-full h-9 pl-9 pr-3 text-xs bg-white border border-[#D1D5DB] rounded-lg focus:outline-none focus:border-[#111318]"
-            />
-          </div>
-
-          <select
-            aria-label="Filter by chatbot"
-            value={botFilter}
-            onChange={(e) => setBotFilter(e.target.value)}
-            className="h-9 px-3 text-xs font-medium bg-white border border-[#D1D5DB] rounded-lg"
+      <PageHeader
+        eyebrow="Website & Channels"
+        title="Conversations"
+        description="Inspect transcripts from prospective buyers interacting with your property website and embedded AI widgets."
+        nextStep="Select any session to read full messages or sync new captured inquiries into Leads."
+        actions={
+          <Button
+            variant="secondary"
+            size="sm"
+            leadingIcon={
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`}
+                aria-hidden="true"
+              />
+            }
+            onClick={handleSync}
+            disabled={syncing}
           >
-            <option value="all">All chatbots</option>
-            {bots.map((b) => (
-              <option key={b.widgetId} value={b.widgetId}>
-                {b.botName}
-              </option>
-            ))}
-          </select>
+            Sync visitor chats
+          </Button>
+        }
+      />
 
-          <select
-            aria-label="Filter by lead status"
-            value={leadFilter}
-            onChange={(e) => setLeadFilter(e.target.value as 'all' | 'lead' | 'browsing')}
-            className="h-9 px-3 text-xs font-medium bg-white border border-[#D1D5DB] rounded-lg"
-          >
-            <option value="all">All statuses</option>
-            <option value="lead">Lead captured</option>
-            <option value="browsing">Browsing only</option>
-          </select>
+      {/* Filter Toolbar */}
+      <div className="flex flex-wrap items-center gap-2.5">
+        <div className="relative flex-1 min-w-[200px]">
+          <Search
+            className="w-4 h-4 text-[#86909C] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+            aria-hidden="true"
+          />
+          <label htmlFor="conv-search" className="sr-only">
+            Search visitor conversations
+          </label>
+          <Input
+            id="conv-search"
+            type="search"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search visitors, domains, or message text..."
+            className="pl-9"
+          />
         </div>
 
-        <button
-          type="button"
-          onClick={handleSync}
-          disabled={syncing}
-          className="h-9 px-3.5 inline-flex items-center justify-center gap-1.5 text-xs font-medium bg-white border border-[#D1D5DB] text-[#111318] rounded-lg hover:bg-[#F8F9FA] cursor-pointer whitespace-nowrap shrink-0"
+        <Select
+          aria-label="Filter by chatbot"
+          value={botFilter}
+          onChange={(e) => setBotFilter(e.target.value)}
+          className="w-auto min-w-[140px] text-xs font-medium"
         >
-          <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} aria-hidden="true" />
-          <span>Sync visitor chats</span>
-        </button>
+          <option value="all">All chatbots</option>
+          {bots.map((b) => (
+            <option key={b.widgetId} value={b.widgetId}>
+              {b.botName}
+            </option>
+          ))}
+        </Select>
+
+        <Select
+          aria-label="Filter by lead status"
+          value={leadFilter}
+          onChange={(e) => setLeadFilter(e.target.value as 'all' | 'lead' | 'browsing')}
+          className="w-auto min-w-[130px] text-xs font-medium"
+        >
+          <option value="all">All statuses</option>
+          <option value="lead">Lead captured</option>
+          <option value="browsing">Browsing only</option>
+        </Select>
       </div>
 
       {/* Master-Detail Panel */}
       {filtered.length === 0 ? (
-        <div className="bg-white border border-[#E4E7EB] rounded-xl p-12 text-center space-y-2">
-          <MessageCircle className="w-8 h-8 text-[#86909C] mx-auto" aria-hidden="true" />
-          <h3 className="text-sm font-semibold text-[#111318]">No matching visitor conversations</h3>
-          <p className="text-xs text-[#6E7785] max-w-md mx-auto">
-            Visitor transcripts appear automatically as prospects chat with your embedded website assistants. Click Sync visitor chats to pull recent widget sessions.
-          </p>
-        </div>
+        <EmptyState
+          icon={<MessageCircle className="w-5 h-5" aria-hidden="true" />}
+          title="No matching visitor conversations"
+          description="Visitor transcripts appear automatically as prospects chat with your website AI assistants. Sync visitor chats to pull recent sessions."
+          action={
+            <Button variant="secondary" size="sm" onClick={handleSync} disabled={syncing}>
+              Sync visitor chats
+            </Button>
+          }
+        />
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch min-h-[540px]">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch min-h-[520px]">
           {/* Thread List */}
-          <div
-            className="lg:col-span-5 bg-white border border-[#E4E7EB] rounded-xl overflow-hidden flex flex-col max-h-[620px]"
+          <Card
+            padding="none"
+            className={`lg:col-span-5 overflow-hidden flex flex-col max-h-[620px] ${
+              mobileShowThread ? 'hidden lg:flex' : 'flex'
+            }`}
             aria-label="Conversation threads"
           >
-            <div className="px-4 py-3 border-b border-[#F1F3F5] flex items-center justify-between text-xs">
-              <span className="font-semibold text-[#111318]">Sessions ({filtered.length})</span>
+            <div className="px-4 py-3 border-b border-[#F0F2F5] flex items-center justify-between text-xs bg-[#FAFAFB]">
+              <span className="font-semibold text-[#111318] tabular-nums">
+                Sessions ({filtered.length})
+              </span>
               <span className="text-[#6E7785]">Most recent</span>
             </div>
-            <div className="divide-y divide-[#F1F3F5] overflow-y-auto flex-1">
+            <div className="divide-y divide-[#F0F2F5] overflow-y-auto flex-1">
               {filtered.map((conv) => {
                 const isActive = activeConversation?.id === conv.id;
                 const lastMsg = conv.messages[conv.messages.length - 1]?.content ?? '';
@@ -156,9 +177,12 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
                   <button
                     key={conv.id}
                     type="button"
-                    onClick={() => setSelectedId(conv.id)}
-                    className={`w-full text-left px-4 py-3.5 transition-colors cursor-pointer space-y-1.5 ${
-                      isActive ? 'bg-[#F3F4F6]' : 'hover:bg-[#FAFAFB]'
+                    onClick={() => {
+                      setSelectedId(conv.id);
+                      setMobileShowThread(true);
+                    }}
+                    className={`w-full text-left px-4 py-3.5 transition-colors space-y-1.5 ${
+                      isActive ? 'bg-[#F1F3F6]' : 'hover:bg-[#FAFAFB]'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
@@ -182,27 +206,40 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
                       )}
                     </div>
 
-                    {lastMsg && (
-                      <p className="text-xs text-[#4E5663] truncate">{lastMsg}</p>
-                    )}
+                    {lastMsg && <p className="text-xs text-[#4E5663] truncate">{lastMsg}</p>}
                   </button>
                 );
               })}
             </div>
-          </div>
+          </Card>
 
           {/* Selected Transcript */}
-          <div className="lg:col-span-7 bg-white border border-[#E4E7EB] rounded-xl flex flex-col max-h-[620px]">
+          <Card
+            padding="none"
+            className={`lg:col-span-7 flex-col max-h-[620px] overflow-hidden ${
+              mobileShowThread ? 'flex' : 'hidden lg:flex'
+            }`}
+          >
             {activeConversation && (
               <>
                 <div className="px-5 py-4 border-b border-[#E4E7EB] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="space-y-1 min-w-0">
                     <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setMobileShowThread(false)}
+                        aria-label="Back to sessions list"
+                        className="lg:hidden p-1 -ml-1 rounded-md text-[#6E7785] hover:text-[#111318]"
+                      >
+                        <ArrowLeft className="w-4 h-4" aria-hidden="true" />
+                      </button>
                       <h3 className="font-display text-sm font-semibold text-[#111318] truncate">
                         {activeConversation.visitorName || 'Website Visitor'}
                       </h3>
                       {activeConversation.leadCaptured && (
-                        <span className="text-[11px] font-medium text-[#0F766E]">· Lead captured</span>
+                        <span className="text-[11px] font-medium text-[#0F766E] shrink-0">
+                          · Lead captured
+                        </span>
                       )}
                     </div>
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[#6E7785]">
@@ -226,19 +263,20 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
                   </div>
 
                   {activeConversation.leadCaptured && (
-                    <button
-                      type="button"
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      trailingIcon={<ArrowRight className="w-3 h-3" aria-hidden="true" />}
                       onClick={onOpenLeads}
-                      className="h-8 px-3 inline-flex items-center gap-1 text-xs font-medium border border-[#D1D5DB] text-[#111318] rounded-lg hover:bg-[#F8F9FA] cursor-pointer shrink-0 self-start sm:self-auto"
+                      className="self-start sm:self-auto"
                     >
-                      <span>View in Leads</span>
-                      <ArrowRight className="w-3 h-3" aria-hidden="true" />
-                    </button>
+                      View in Leads
+                    </Button>
                   )}
                 </div>
 
                 {activeConversation.interestedProperty && (
-                  <div className="px-5 py-2 bg-[#F8F9FA] border-b border-[#F1F3F5] text-[11px] text-[#4E5663]">
+                  <div className="px-5 py-2 bg-[#F8F9FB] border-b border-[#F0F2F5] text-[11px] text-[#4E5663]">
                     Interested listing:{' '}
                     <span className="font-medium text-[#111318]">
                       {activeConversation.interestedProperty}
@@ -262,14 +300,15 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
                         {m.content}
                       </div>
                       <span className="mt-1 text-[10px] text-[#86909C] tabular-nums">
-                        {m.role === 'visitor' ? 'Visitor' : 'Chatbot'} · {formatRelativeDate(m.createdAt)}
+                        {m.role === 'visitor' ? 'Visitor' : 'Chatbot'} ·{' '}
+                        {formatRelativeDate(m.createdAt)}
                       </span>
                     </div>
                   ))}
                 </div>
               </>
             )}
-          </div>
+          </Card>
         </div>
       )}
     </div>

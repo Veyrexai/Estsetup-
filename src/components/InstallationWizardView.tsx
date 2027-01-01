@@ -12,11 +12,11 @@ import {
   RefreshCw,
   ShieldCheck,
   Trash2,
-  X,
   XCircle,
 } from 'lucide-react';
 import type { WebsiteBotConfig, WidgetPosition, WidgetTheme } from '../types/domain';
 import type { VerifyDomainResult } from '../hooks/useWorkspace';
+import { Button, Card, FieldLabel, Input, Modal, PageHeader, SegmentedTabs } from './ui';
 
 interface InstallationWizardViewProps {
   bots: WebsiteBotConfig[];
@@ -40,10 +40,7 @@ const STEPS = [
 
 type PlatformKey = 'html' | 'wordpress' | 'shopify' | 'wix' | 'webflow';
 
-const PLATFORM_GUIDES: Record<
-  PlatformKey,
-  { name: string; steps: string[] }
-> = {
+const PLATFORM_GUIDES: Record<PlatformKey, { name: string; steps: string[] }> = {
   html: {
     name: 'Custom HTML',
     steps: [
@@ -107,13 +104,13 @@ export const InstallationWizardView: React.FC<InstallationWizardViewProps> = ({
   const [savingDomains, setSavingDomains] = useState(false);
 
   const [verifyTarget, setVerifyTarget] = useState<string>(
-    activeBot.allowedDomains[0] || (typeof window !== 'undefined' ? window.location.hostname : 'localhost')
+    activeBot.allowedDomains[0] ||
+      (typeof window !== 'undefined' ? window.location.hostname : 'localhost')
   );
   const [verifying, setVerifying] = useState(false);
   const [verifyResult, setVerifyResult] = useState<VerifyDomainResult | null>(null);
   const [testModalOpen, setTestModalOpen] = useState(false);
 
-  // Sync local draft controls when user switches selected chatbot
   React.useEffect(() => {
     setPosition(activeBot.position ?? 'bottom-right');
     setTheme(activeBot.theme ?? 'light');
@@ -124,7 +121,14 @@ export const InstallationWizardView: React.FC<InstallationWizardViewProps> = ({
         activeBot.allowedDomains[0] ||
         (typeof window !== 'undefined' ? window.location.hostname : 'localhost')
     );
-  }, [activeBot.id, activeBot.position, activeBot.theme, activeBot.brandColor, activeBot.allowedDomains, activeBot.verifiedDomain]);
+  }, [
+    activeBot.id,
+    activeBot.position,
+    activeBot.theme,
+    activeBot.brandColor,
+    activeBot.allowedDomains,
+    activeBot.verifiedDomain,
+  ]);
 
   const currentOrigin =
     typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
@@ -144,7 +148,10 @@ export const InstallationWizardView: React.FC<InstallationWizardViewProps> = ({
   async function handleQuickCreate(e: React.FormEvent) {
     e.preventDefault();
     if (!quickBotName.trim()) return;
-    const created = await onCreateBot({ botName: quickBotName.trim(), allowedDomains: ['localhost'] });
+    const created = await onCreateBot({
+      botName: quickBotName.trim(),
+      allowedDomains: ['localhost'],
+    });
     setQuickBotName('');
     onSelectBot(created.id);
     setStep(2);
@@ -197,7 +204,6 @@ export const InstallationWizardView: React.FC<InstallationWizardViewProps> = ({
       setCopied(true);
       window.setTimeout(() => setCopied(false), 2000);
     } catch {
-      // Headless fallback
       setCopied(true);
       window.setTimeout(() => setCopied(false), 2000);
     }
@@ -207,7 +213,6 @@ export const InstallationWizardView: React.FC<InstallationWizardViewProps> = ({
     if (!verifyTarget.trim()) return;
     setVerifying(true);
     try {
-      // Ensure latest domains are synced before verification
       await onSaveBot({ ...activeBot, position, theme, brandColor, allowedDomains: domains });
       const res = await onVerifyDomain(activeBot.widgetId, verifyTarget.trim());
       setVerifyResult(res);
@@ -218,36 +223,31 @@ export const InstallationWizardView: React.FC<InstallationWizardViewProps> = ({
 
   return (
     <div className="space-y-6 animate-panel-in max-w-4xl">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h2 className="font-display text-xl font-semibold text-[#111318] tracking-tight">
-            Website Installation Wizard
-          </h2>
-          <p className="text-xs text-[#6E7785] mt-0.5">
-            Active bot: <span className="font-medium text-[#111318]">{activeBot.botName}</span> ·{' '}
-            <span className="font-mono">{activeBot.widgetId}</span>
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
+      <PageHeader
+        eyebrow="Website & channels"
+        title="Embed Script"
+        description={`Guided 8-step installation for ${activeBot.botName} (${activeBot.widgetId}).`}
+        actions={
+          <Button
+            variant="secondary"
+            leadingIcon={<Play className="w-3.5 h-3.5" aria-hidden="true" />}
             onClick={() => setTestModalOpen(true)}
-            className="h-9 px-3.5 inline-flex items-center gap-1.5 text-xs font-medium bg-white border border-[#D1D5DB] text-[#111318] rounded-lg hover:bg-[#F8F9FA] cursor-pointer whitespace-nowrap"
           >
-            <Play className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Test chatbot</span>
-          </button>
-        </div>
-      </div>
+            Test chatbot
+          </Button>
+        }
+      />
 
-      {/* 8-Step Stepper */}
-      <nav aria-label="Installation steps" className="bg-white border border-[#E4E7EB] rounded-xl p-2 overflow-x-auto">
-        <ol className="flex items-center gap-1 min-w-[680px]">
+      {/* Responsive 8-Step Stepper */}
+      <nav
+        aria-label="Installation steps"
+        className="bg-white border border-[#E4E7EB] rounded-xl p-2 overflow-x-auto max-w-full"
+      >
+        <ol className="flex items-center gap-1 min-w-[660px]">
           {STEPS.map((s) => {
             const active = step === s.id;
-            const completed = step > s.id || (s.id === 7 && activeBot.domainVerificationStatus === 'verified');
+            const completed =
+              step > s.id || (s.id === 7 && activeBot.domainVerificationStatus === 'verified');
             return (
               <li key={s.id} className="flex-1">
                 <button
@@ -282,11 +282,13 @@ export const InstallationWizardView: React.FC<InstallationWizardViewProps> = ({
       </nav>
 
       {/* Step Content Card */}
-      <section className="bg-white border border-[#E4E7EB] rounded-xl p-6 space-y-6">
+      <Card padding="lg" className="space-y-6">
         {step === 1 && (
           <div className="space-y-5">
             <div>
-              <h3 className="text-base font-semibold text-[#111318]">Step 1 · Select or create a chatbot</h3>
+              <h2 className="text-base font-semibold text-[#111318]">
+                Step 1 · Select or create a chatbot
+              </h2>
               <p className="text-xs text-[#6E7785] mt-0.5">
                 Pick the assistant you want to ship onto your website, or spin up a new dedicated bot.
               </p>
@@ -307,8 +309,14 @@ export const InstallationWizardView: React.FC<InstallationWizardViewProps> = ({
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-sm font-semibold text-[#111318] truncate">{b.botName}</span>
-                      <span className={`text-[11px] font-medium ${b.enabled ? 'text-[#0F766E]' : 'text-[#86909C]'}`}>
+                      <span className="text-sm font-semibold text-[#111318] truncate">
+                        {b.botName}
+                      </span>
+                      <span
+                        className={`text-[11px] font-medium ${
+                          b.enabled ? 'text-[#0F766E]' : 'text-[#86909C]'
+                        }`}
+                      >
                         {b.enabled ? 'Active' : 'Paused'}
                       </span>
                     </div>
@@ -318,22 +326,26 @@ export const InstallationWizardView: React.FC<InstallationWizardViewProps> = ({
               })}
             </div>
 
-            <form onSubmit={handleQuickCreate} className="pt-4 border-t border-[#F1F3F5] flex flex-col sm:flex-row gap-2">
-              <input
+            <form
+              onSubmit={handleQuickCreate}
+              className="pt-4 border-t border-[#F1F3F5] flex flex-col sm:flex-row gap-2"
+            >
+              <Input
                 type="text"
                 aria-label="Quick create new chatbot name"
                 value={quickBotName}
                 onChange={(e) => setQuickBotName(e.target.value)}
                 placeholder="Or create a new chatbot (e.g. Oakwood Sales Bot)"
-                className="flex-1 h-9 px-3 text-xs border border-[#D1D5DB] rounded-lg"
+                className="flex-1 text-xs"
               />
-              <button
+              <Button
                 type="submit"
-                className="h-9 px-3.5 inline-flex items-center justify-center gap-1 text-xs font-medium border border-[#D1D5DB] rounded-lg hover:bg-[#F8F9FA] cursor-pointer"
+                variant="secondary"
+                size="sm"
+                leadingIcon={<Plus className="w-3.5 h-3.5" aria-hidden="true" />}
               >
-                <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Create &amp; select</span>
-              </button>
+                Create &amp; select
+              </Button>
             </form>
           </div>
         )}
@@ -341,7 +353,9 @@ export const InstallationWizardView: React.FC<InstallationWizardViewProps> = ({
         {step === 2 && (
           <div className="space-y-5">
             <div>
-              <h3 className="text-base font-semibold text-[#111318]">Step 2 · Customize widget appearance</h3>
+              <h2 className="text-base font-semibold text-[#111318]">
+                Step 2 · Customize widget appearance
+              </h2>
               <p className="text-xs text-[#6E7785] mt-0.5">
                 Configure launcher placement, theme mode, and accent color embedded via script attributes.
               </p>
@@ -349,17 +363,19 @@ export const InstallationWizardView: React.FC<InstallationWizardViewProps> = ({
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <div>
-                <span className="block text-xs font-medium text-[#4E5663] mb-1.5">Screen position</span>
+                <span className="block text-xs font-medium text-[#4E5663] mb-1.5">
+                  Screen position
+                </span>
                 <div className="grid grid-cols-2 gap-2">
                   {(['bottom-right', 'bottom-left'] as const).map((pos) => (
                     <button
                       key={pos}
                       type="button"
                       onClick={() => setPosition(pos)}
-                      className={`h-9 px-3 text-xs font-medium rounded-lg border cursor-pointer ${
+                      className={`h-9.5 px-3 text-xs font-medium rounded-lg border cursor-pointer ${
                         position === pos
                           ? 'bg-[#111318] text-white border-[#111318]'
-                          : 'bg-white text-[#4E5663] border-[#D1D5DB]'
+                          : 'bg-white text-[#4E5663] border-[#D4D9E1]'
                       }`}
                     >
                       {pos === 'bottom-right' ? 'Bottom right' : 'Bottom left'}
@@ -369,17 +385,19 @@ export const InstallationWizardView: React.FC<InstallationWizardViewProps> = ({
               </div>
 
               <div>
-                <span className="block text-xs font-medium text-[#4E5663] mb-1.5">Widget theme</span>
+                <span className="block text-xs font-medium text-[#4E5663] mb-1.5">
+                  Widget theme
+                </span>
                 <div className="grid grid-cols-2 gap-2">
                   {(['light', 'dark'] as const).map((t) => (
                     <button
                       key={t}
                       type="button"
                       onClick={() => setTheme(t)}
-                      className={`h-9 px-3 text-xs font-medium rounded-lg border capitalize cursor-pointer ${
+                      className={`h-9.5 px-3 text-xs font-medium rounded-lg border capitalize cursor-pointer ${
                         theme === t
                           ? 'bg-[#111318] text-white border-[#111318]'
-                          : 'bg-white text-[#4E5663] border-[#D1D5DB]'
+                          : 'bg-white text-[#4E5663] border-[#D4D9E1]'
                       }`}
                     >
                       {t}
@@ -389,34 +407,31 @@ export const InstallationWizardView: React.FC<InstallationWizardViewProps> = ({
               </div>
 
               <div>
-                <label htmlFor="wizard-brand-color" className="block text-xs font-medium text-[#4E5663] mb-1.5">
-                  Brand color
-                </label>
+                <FieldLabel htmlFor="wizard-brand-color">Brand color</FieldLabel>
                 <div className="flex items-center gap-2">
-                  <input
+                  <Input
                     id="wizard-brand-color"
                     type="text"
                     value={brandColor}
                     onChange={(e) => setBrandColor(e.target.value)}
-                    className="flex-1 h-9 px-3 text-xs font-mono border border-[#D1D5DB] rounded-lg"
+                    className="flex-1 text-xs font-mono"
                   />
                   <span
-                    className="w-9 h-9 rounded-lg border border-[#E4E7EB] shrink-0"
-                    style={{ backgroundColor: /^#[0-9a-fA-F]{6}$/.test(brandColor) ? brandColor : '#111318' }}
+                    className="w-9.5 h-9.5 rounded-lg border border-[#E4E7EB] shrink-0"
+                    style={{
+                      backgroundColor: /^#[0-9a-fA-F]{6}$/.test(brandColor)
+                        ? brandColor
+                        : '#111318',
+                    }}
                   />
                 </div>
               </div>
             </div>
 
             <div className="flex justify-end">
-              <button
-                type="button"
-                onClick={handleSaveAppearance}
-                disabled={savingAppearance}
-                className="h-9 px-4 text-xs font-medium bg-[#111318] text-white rounded-lg hover:bg-[#262B35] cursor-pointer disabled:opacity-50"
-              >
+              <Button variant="primary" onClick={handleSaveAppearance} disabled={savingAppearance}>
                 {savingAppearance ? 'Saving...' : 'Save appearance'}
-              </button>
+              </Button>
             </div>
           </div>
         )}
@@ -424,35 +439,29 @@ export const InstallationWizardView: React.FC<InstallationWizardViewProps> = ({
         {step === 3 && (
           <div className="space-y-5">
             <div>
-              <h3 className="text-base font-semibold text-[#111318]">Step 3 · Configure allowed website domains</h3>
+              <h2 className="text-base font-semibold text-[#111318]">
+                Step 3 · Configure allowed website domains
+              </h2>
               <p className="text-xs text-[#6E7785] mt-0.5">
                 Only websites listed here can load or send messages through this chatbot. Unauthorized origins are blocked with HTTP 403.
               </p>
             </div>
 
             <div className="flex flex-wrap gap-2">
-              <input
+              <Input
                 type="text"
                 aria-label="Add allowed website domain"
                 value={newDomain}
                 onChange={(e) => setNewDomain(e.target.value)}
                 placeholder="e.g. youragency.com or *.youragency.com"
-                className="flex-1 min-w-[200px] h-9 px-3 text-xs font-mono border border-[#D1D5DB] rounded-lg"
+                className="flex-1 min-w-[200px] text-xs font-mono"
               />
-              <button
-                type="button"
-                onClick={() => addDomainItem()}
-                className="h-9 px-3.5 text-xs font-medium bg-[#111318] text-white rounded-lg cursor-pointer"
-              >
+              <Button variant="primary" size="sm" onClick={() => addDomainItem()}>
                 Add domain
-              </button>
-              <button
-                type="button"
-                onClick={() => addDomainItem('localhost')}
-                className="h-9 px-3 text-xs font-medium border border-[#D1D5DB] text-[#111318] rounded-lg hover:bg-[#F8F9FA] cursor-pointer"
-              >
+              </Button>
+              <Button variant="secondary" size="sm" onClick={() => addDomainItem('localhost')}>
                 + Add localhost
-              </button>
+              </Button>
             </div>
 
             <div className="divide-y divide-[#F1F3F5] border border-[#E4E7EB] rounded-lg">
@@ -479,14 +488,9 @@ export const InstallationWizardView: React.FC<InstallationWizardViewProps> = ({
             </div>
 
             <div className="flex justify-end">
-              <button
-                type="button"
-                onClick={handleSaveDomains}
-                disabled={savingDomains}
-                className="h-9 px-4 text-xs font-medium bg-[#111318] text-white rounded-lg hover:bg-[#262B35] cursor-pointer disabled:opacity-50"
-              >
+              <Button variant="primary" onClick={handleSaveDomains} disabled={savingDomains}>
                 {savingDomains ? 'Saving...' : 'Save domain allowlist'}
-              </button>
+              </Button>
             </div>
           </div>
         )}
@@ -494,7 +498,9 @@ export const InstallationWizardView: React.FC<InstallationWizardViewProps> = ({
         {step === 4 && (
           <div className="space-y-4">
             <div>
-              <h3 className="text-base font-semibold text-[#111318]">Step 4 · Generated embed snippet</h3>
+              <h2 className="text-base font-semibold text-[#111318]">
+                Step 4 · Generated embed snippet
+              </h2>
               <p className="text-xs text-[#6E7785] mt-0.5">
                 This asynchronous script loads an isolated iframe widget with zero CSS interference on your host website.
               </p>
@@ -506,8 +512,12 @@ export const InstallationWizardView: React.FC<InstallationWizardViewProps> = ({
               {embedSnippet}
             </pre>
             <div className="p-3.5 bg-[#F8F9FA] border border-[#E4E7EB] rounded-lg space-y-1.5">
-              <div className="text-[11px] font-medium text-[#4E5663]">Production custom domain snippet (widget.estsetup.com)</div>
-              <pre className="text-[11px] font-mono text-[#111318] overflow-x-auto">{prodSnippet}</pre>
+              <div className="text-[11px] font-medium text-[#4E5663]">
+                Production custom domain snippet (widget.estsetup.com)
+              </div>
+              <pre className="text-[11px] font-mono text-[#111318] overflow-x-auto">
+                {prodSnippet}
+              </pre>
             </div>
           </div>
         )}
@@ -515,9 +525,12 @@ export const InstallationWizardView: React.FC<InstallationWizardViewProps> = ({
         {step === 5 && (
           <div className="space-y-4">
             <div>
-              <h3 className="text-base font-semibold text-[#111318]">Step 5 · Copy embed code</h3>
+              <h2 className="text-base font-semibold text-[#111318]">
+                Step 5 · Copy embed code
+              </h2>
               <p className="text-xs text-[#6E7785] mt-0.5">
-                Copy the snippet below and paste it right before your site&apos;s closing <code className="font-mono">&lt;/body&gt;</code> tag.
+                Copy the snippet below and paste it right before your site&apos;s closing{' '}
+                <code className="font-mono">&lt;/body&gt;</code> tag.
               </p>
             </div>
 
@@ -526,22 +539,26 @@ export const InstallationWizardView: React.FC<InstallationWizardViewProps> = ({
             </pre>
 
             <div className="flex flex-wrap items-center gap-3">
-              <button
-                type="button"
+              <Button
+                variant="primary"
                 onClick={() => handleCopySnippet(embedSnippet)}
-                className="h-10 px-5 inline-flex items-center gap-2 text-xs font-medium bg-[#111318] text-white rounded-lg hover:bg-[#262B35] cursor-pointer"
+                leadingIcon={
+                  copied ? (
+                    <Check className="w-4 h-4 text-[#A7F3D0]" aria-hidden="true" />
+                  ) : (
+                    <Copy className="w-4 h-4" aria-hidden="true" />
+                  )
+                }
               >
-                {copied ? <Check className="w-4 h-4 text-[#A7F3D0]" aria-hidden="true" /> : <Copy className="w-4 h-4" aria-hidden="true" />}
-                <span>{copied ? 'Embed code copied' : 'Copy embed code'}</span>
-              </button>
-              <button
-                type="button"
+                {copied ? 'Embed code copied' : 'Copy embed code'}
+              </Button>
+              <Button
+                variant="secondary"
                 onClick={() => handleCopySnippet(prodSnippet)}
-                className="h-10 px-4 inline-flex items-center gap-2 text-xs font-medium border border-[#D1D5DB] text-[#111318] rounded-lg hover:bg-[#F8F9FA] cursor-pointer"
+                leadingIcon={<Copy className="w-3.5 h-3.5" aria-hidden="true" />}
               >
-                <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Copy production CDN snippet</span>
-              </button>
+                Copy production CDN snippet
+              </Button>
             </div>
           </div>
         )}
@@ -549,28 +566,23 @@ export const InstallationWizardView: React.FC<InstallationWizardViewProps> = ({
         {step === 6 && (
           <div className="space-y-5">
             <div>
-              <h3 className="text-base font-semibold text-[#111318]">Step 6 · Platform installation guides</h3>
+              <h2 className="text-base font-semibold text-[#111318]">
+                Step 6 · Platform installation guides
+              </h2>
               <p className="text-xs text-[#6E7785] mt-0.5">
                 Select your website builder for exact placement steps.
               </p>
             </div>
 
-            <div className="inline-flex flex-wrap gap-1 p-1 bg-[#F1F3F5] rounded-lg" role="tablist">
-              {(Object.keys(PLATFORM_GUIDES) as PlatformKey[]).map((key) => (
-                <button
-                  key={key}
-                  type="button"
-                  role="tab"
-                  aria-selected={platform === key}
-                  onClick={() => setPlatform(key)}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer transition-colors ${
-                    platform === key ? 'bg-white text-[#111318] shadow-xs' : 'text-[#4E5663] hover:text-[#111318]'
-                  }`}
-                >
-                  {PLATFORM_GUIDES[key].name}
-                </button>
-              ))}
-            </div>
+            <SegmentedTabs
+              ariaLabel="Website platform"
+              value={platform}
+              onChange={(val) => setPlatform(val)}
+              options={(Object.keys(PLATFORM_GUIDES) as PlatformKey[]).map((key) => ({
+                id: key,
+                label: PLATFORM_GUIDES[key].name,
+              }))}
+            />
 
             <ol className="space-y-2.5 bg-[#F8F9FA] border border-[#E4E7EB] rounded-xl p-4">
               {PLATFORM_GUIDES[platform].steps.map((txt, idx) => (
@@ -588,30 +600,36 @@ export const InstallationWizardView: React.FC<InstallationWizardViewProps> = ({
         {step === 7 && (
           <div className="space-y-5">
             <div>
-              <h3 className="text-base font-semibold text-[#111318]">Step 7 · Verify website installation</h3>
+              <h2 className="text-base font-semibold text-[#111318]">
+                Step 7 · Verify website installation
+              </h2>
               <p className="text-xs text-[#6E7785] mt-0.5">
                 Run a server-side verification check confirming your domain is allowlisted, active, and reachable.
               </p>
             </div>
 
             <div className="flex flex-col sm:flex-row gap-2">
-              <input
+              <Input
                 type="text"
                 aria-label="Domain to verify"
                 value={verifyTarget}
                 onChange={(e) => setVerifyTarget(e.target.value)}
                 placeholder="localhost or youragency.com"
-                className="flex-1 h-10 px-3 text-xs font-mono border border-[#D1D5DB] rounded-lg"
+                className="flex-1 text-xs font-mono"
               />
-              <button
-                type="button"
+              <Button
+                variant="primary"
                 onClick={handleVerify}
                 disabled={verifying || !verifyTarget.trim()}
-                className="h-10 px-4 inline-flex items-center justify-center gap-1.5 text-xs font-medium bg-[#111318] text-white rounded-lg hover:bg-[#262B35] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                leadingIcon={
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${verifying ? 'animate-spin' : ''}`}
+                    aria-hidden="true"
+                  />
+                }
               >
-                <RefreshCw className={`w-3.5 h-3.5 ${verifying ? 'animate-spin' : ''}`} aria-hidden="true" />
-                <span>{verifying ? 'Verifying...' : 'Verify installation'}</span>
-              </button>
+                {verifying ? 'Verifying...' : 'Verify installation'}
+              </Button>
             </div>
 
             {verifyResult && (
@@ -628,7 +646,8 @@ export const InstallationWizardView: React.FC<InstallationWizardViewProps> = ({
                     <>
                       <XCircle className="w-4 h-4 text-[#B91C1C]" aria-hidden="true" />
                       <span className="text-[#B91C1C]">
-                        {verifyResult.error || `Verification incomplete for ${verifyResult.domain || 'domain'}`}
+                        {verifyResult.error ||
+                          `Verification incomplete for ${verifyResult.domain || 'domain'}`}
                       </span>
                     </>
                   )}
@@ -639,9 +658,15 @@ export const InstallationWizardView: React.FC<InstallationWizardViewProps> = ({
                     {verifyResult.checks.map((c) => (
                       <li key={c.id} className="flex items-start gap-2 text-xs">
                         {c.ok ? (
-                          <CheckCircle2 className="w-3.5 h-3.5 text-[#0F766E] mt-0.5 shrink-0" aria-hidden="true" />
+                          <CheckCircle2
+                            className="w-3.5 h-3.5 text-[#0F766E] mt-0.5 shrink-0"
+                            aria-hidden="true"
+                          />
                         ) : (
-                          <XCircle className="w-3.5 h-3.5 text-[#B91C1C] mt-0.5 shrink-0" aria-hidden="true" />
+                          <XCircle
+                            className="w-3.5 h-3.5 text-[#B91C1C] mt-0.5 shrink-0"
+                            aria-hidden="true"
+                          />
                         )}
                         <div>
                           <div className="font-medium text-[#111318]">{c.label}</div>
@@ -661,9 +686,9 @@ export const InstallationWizardView: React.FC<InstallationWizardViewProps> = ({
             <div className="flex items-start gap-3 p-4 rounded-xl bg-[#F0FDFA] border border-[#CCFBF1]">
               <ShieldCheck className="w-5 h-5 text-[#0F766E] shrink-0 mt-0.5" aria-hidden="true" />
               <div className="space-y-1">
-                <h3 className="text-sm font-semibold text-[#111318]">
+                <h2 className="text-sm font-semibold text-[#111318]">
                   Step 8 · Ready to test and go live
-                </h3>
+                </h2>
                 <p className="text-xs text-[#4E5663] leading-relaxed">
                   {activeBot.domainVerificationStatus === 'verified'
                     ? `Verified on ${activeBot.verifiedDomain || 'authorized domain'}. Your public assistant is live and capturing leads securely.`
@@ -673,19 +698,18 @@ export const InstallationWizardView: React.FC<InstallationWizardViewProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-3">
-              <button
-                type="button"
+              <Button
+                variant="primary"
                 onClick={() => setTestModalOpen(true)}
-                className="h-10 px-5 inline-flex items-center gap-2 text-xs font-medium bg-[#111318] text-white rounded-lg hover:bg-[#262B35] cursor-pointer"
+                leadingIcon={<Play className="w-4 h-4" aria-hidden="true" />}
               >
-                <Play className="w-4 h-4" aria-hidden="true" />
-                <span>Test chatbot live</span>
-              </button>
+                Test chatbot live
+              </Button>
               <a
                 href={`/widget/${encodeURIComponent(activeBot.widgetId)}?theme=${theme}`}
                 target="_blank"
                 rel="noreferrer"
-                className="h-10 px-4 inline-flex items-center gap-2 text-xs font-medium border border-[#D1D5DB] text-[#111318] rounded-lg hover:bg-[#F8F9FA]"
+                className="inline-flex items-center gap-2 min-h-[38px] px-4 py-2 text-xs font-medium border border-[#D4D9E1] bg-white text-[#111318] rounded-lg hover:bg-[#F8F9FB]"
               >
                 <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Open standalone widget</span>
@@ -696,63 +720,46 @@ export const InstallationWizardView: React.FC<InstallationWizardViewProps> = ({
 
         {/* Step Navigation Footer */}
         <div className="pt-4 border-t border-[#F1F3F5] flex items-center justify-between gap-3">
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="sm"
             disabled={step === 1}
             onClick={() => setStep((s) => Math.max(1, s - 1))}
-            className="h-9 px-3.5 inline-flex items-center gap-1.5 text-xs font-medium border border-[#D1D5DB] text-[#111318] rounded-lg hover:bg-[#F8F9FA] disabled:opacity-40 cursor-pointer"
+            leadingIcon={<ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />}
           >
-            <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Previous</span>
-          </button>
+            Previous
+          </Button>
 
           <span className="text-xs text-[#6E7785] tabular-nums">
             Step {step} of {STEPS.length}
           </span>
 
-          <button
-            type="button"
+          <Button
+            variant="primary"
+            size="sm"
             disabled={step === STEPS.length}
             onClick={() => setStep((s) => Math.min(STEPS.length, s + 1))}
-            className="h-9 px-3.5 inline-flex items-center gap-1.5 text-xs font-medium bg-[#111318] text-white rounded-lg hover:bg-[#262B35] disabled:opacity-40 cursor-pointer"
+            trailingIcon={<ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />}
           >
-            <span>Next</span>
-            <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
-          </button>
+            Next
+          </Button>
         </div>
-      </section>
+      </Card>
 
-      {/* Interactive Live Chatbot Test Modal */}
-      {testModalOpen && (
-        <div
-          className="fixed inset-0 z-50 bg-black/45 backdrop-blur-[1px] flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Test live chatbot widget"
-        >
-          <div className="w-full max-w-md bg-white border border-[#E4E7EB] rounded-2xl overflow-hidden shadow-2xl animate-panel-in">
-            <div className="px-4 py-3 border-b border-[#E4E7EB] flex items-center justify-between">
-              <div className="text-xs font-semibold text-[#111318]">
-                Live Widget Test · {activeBot.botName}
-              </div>
-              <button
-                type="button"
-                onClick={() => setTestModalOpen(false)}
-                aria-label="Close widget test modal"
-                className="p-1 text-[#6E7785] hover:text-[#111318] cursor-pointer"
-              >
-                <X className="w-4 h-4" aria-hidden="true" />
-              </button>
-            </div>
-            <iframe
-              title="Live Chatbot Test"
-              src={`/widget/${encodeURIComponent(activeBot.widgetId)}?embed=1&theme=${theme}&hostOrigin=${encodeURIComponent(currentOrigin)}`}
-              sandbox="allow-scripts allow-same-origin allow-forms"
-              className="w-full h-[540px] border-0 bg-white"
-            />
-          </div>
-        </div>
-      )}
+      {/* Escape-Closable Live Chatbot Test Modal */}
+      <Modal
+        open={testModalOpen}
+        onClose={() => setTestModalOpen(false)}
+        title={`Live Widget Test · ${activeBot.botName}`}
+        maxWidthClass="max-w-md"
+      >
+        <iframe
+          title="Live Chatbot Test"
+          src={`/widget/${encodeURIComponent(activeBot.widgetId)}?embed=1&theme=${theme}&hostOrigin=${encodeURIComponent(currentOrigin)}`}
+          sandbox="allow-scripts allow-same-origin allow-forms"
+          className="w-full h-[500px] border border-[#E4E7EB] rounded-xl bg-white"
+        />
+      </Modal>
     </div>
   );
 };

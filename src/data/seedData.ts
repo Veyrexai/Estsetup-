@@ -1,11 +1,14 @@
 import type {
   AuditLog,
+  CareNotificationPreferences,
   ChatMessage,
   FinancialTransaction,
   Lead,
+  OnboardingProgressState,
   Organization,
   OrganizationMember,
   Property,
+  PropertyWebsiteConfig,
   UsageMetric,
   VisitorConversation,
   WebsiteBotConfig,
@@ -32,19 +35,112 @@ function isoHoursAgo(hours: number): string {
   return new Date(Date.now() - hours * 3600 * 1000).toISOString();
 }
 
+export function createDefaultPropertyWebsite(
+  ownerId: string,
+  businessName = 'Mercer Real Estate Group',
+  contactEmail = 'alex@mercerestates.example',
+  contactPhone = '+1 (415) 555-0194',
+  featuredWidgetId = 'est_mercer_demo01'
+): PropertyWebsiteConfig {
+  const slugBase =
+    ownerId === 'demo-tenant'
+      ? 'mercer-real-estate'
+      : `${businessName
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-+|-+$/g, '')
+          .slice(0, 32) || 'agency'}-${ownerId.slice(0, 6).toLowerCase().replace(/[^a-z0-9]/g, '')}`;
+
+  return {
+    slug: slugBase,
+    headline: 'Curated Homes & Private Residences',
+    tagline:
+      'Representing distinctive residences and investment properties with instant digital guidance and private tours.',
+    aboutText:
+      `${businessName} connects discerning buyers and investors with thoughtfully represented residential homes, architectural villas, and boutique commercial spaces.`,
+    logoUrl: '',
+    brandColor: '#111318',
+    accentColor: '#0F766E',
+    contactEmail,
+    contactPhone,
+    officeAddress: '840 Congress Ave, Suite 400, Austin, TX',
+    customDomain: '',
+    seoTitle: `${businessName} — Exclusive Properties`,
+    seoDescription:
+      'Explore available residential and investment listings and schedule a private viewing with our advisory team.',
+    published: true,
+    featuredWidgetId,
+    templateId: 'luxury',
+    fontPairing: 'editorial',
+    businessDisplayName: businessName,
+    faviconUrl: '',
+    heroImageUrl: '',
+    heroCtaText: 'Browse Properties',
+    featuredHeading: 'Signature Residences',
+    footerText: 'Independent real estate representation & private property advisory.',
+    navLinks: [
+      { id: 'nav-featured', label: 'Featured', target: '#featured', visible: true },
+      { id: 'nav-listings', label: 'Listings', target: '#listings', visible: true },
+      { id: 'nav-about', label: 'About', target: '#about', visible: true },
+      { id: 'nav-contact', label: 'Contact', target: '#contact', visible: true },
+    ],
+    sections: [
+      { id: 'sec-hero', type: 'hero', label: 'Hero Banner', visible: true },
+      { id: 'sec-featured', type: 'featured', label: 'Featured Properties', visible: true },
+      { id: 'sec-listings', type: 'listings', label: 'Property Listings', visible: true },
+      { id: 'sec-about', type: 'about', label: 'About Section', visible: true },
+      { id: 'sec-contact', type: 'contact', label: 'Contact & Inquiry', visible: true },
+      { id: 'sec-footer', type: 'footer', label: 'Footer', visible: true },
+    ],
+    socialLinks: {
+      instagram: '',
+      facebook: '',
+      linkedin: '',
+      youtube: '',
+      twitter: '',
+      whatsapp: '',
+    },
+    hasUnpublishedDraft: false,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export function createDefaultCarePreferences(): CareNotificationPreferences {
+  return {
+    enableHealthMonitoring: true,
+    enableProactiveAlerts: true,
+    digestFrequency: 'daily',
+    allowSupportDiagnostics: true,
+    monitoringDisclosedAt: new Date().toISOString(),
+  };
+}
+
+export function createDefaultOnboardingState(): OnboardingProgressState {
+  return {
+    completedStepIds: [],
+    dismissedGuide: false,
+  };
+}
+
 export function createDefaultOrganization(
   ownerId: string,
   ownerName = 'Alex Mercer',
   email = 'alex@mercerestates.example'
 ): Organization {
   const now = new Date().toISOString();
+  const businessName = 'Mercer Real Estate Group';
+  const contactPhone = '+1 (415) 555-0194';
+  const defaultWidgetId =
+    ownerId === 'demo-tenant'
+      ? 'est_mercer_demo01'
+      : `est_${ownerId.slice(0, 8).replace(/[^a-zA-Z0-9]/g, '')}_bot`;
   return {
     id: ownerId,
     ownerId,
-    businessName: 'Mercer Real Estate Group',
+    businessName,
     ownerName,
     contactEmail: email,
-    contactPhone: '+1 (415) 555-0194',
+    contactPhone,
     currency: 'USD',
     timezone: 'America/Los_Angeles',
     assetModule: 'real_estate',
@@ -69,6 +165,15 @@ export function createDefaultOrganization(
       requireOriginHeader: true,
       spamProtectionEnabled: true,
     },
+    propertyWebsite: createDefaultPropertyWebsite(
+      ownerId,
+      businessName,
+      email,
+      contactPhone,
+      defaultWidgetId
+    ),
+    carePreferences: createDefaultCarePreferences(),
+    onboardingState: createDefaultOnboardingState(),
     createdAt: now,
     updatedAt: now,
   };
@@ -139,6 +244,14 @@ export function createSeedProperties(ownerId: string): Property[] {
       clientPhone: '+1 (650) 555-0142',
       description:
         'Modern two-story family residence with white stucco facade, warm oak cladding, black-framed glazing, and landscaped front walkway.',
+      bedrooms: 4,
+      bathrooms: 3,
+      landSize: '6,800 sq ft',
+      floorArea: '3,150 sq ft',
+      amenities: ['Landscaped Garden', 'Two-Car Garage', 'Smart Climate', 'Outdoor Patio'],
+      features: ['White stucco facade', 'Warm oak cladding', 'Floor-to-ceiling glazing'],
+      featured: true,
+      published: true,
       imageUrl: SEED_IMAGES.oakStreet,
       soldMonth: '',
       createdAt: isoHoursAgo(720),
@@ -161,6 +274,14 @@ export function createSeedProperties(ownerId: string): Property[] {
       clientPhone: '',
       description:
         'Sunlit waterfront residential loft with double-height industrial windows, exposed steel beams, and direct harbor promenade access.',
+      bedrooms: 2,
+      bathrooms: 2,
+      landSize: 'Condo Unit',
+      floorArea: '1,840 sq ft',
+      amenities: ['Waterfront Access', 'Concierge Desk', 'Private Balcony', 'EV Charging'],
+      features: ['Double-height ceilings', 'Exposed steel beams', 'Hardwood flooring'],
+      featured: true,
+      published: true,
       imageUrl: SEED_IMAGES.harborLoft,
       soldMonth: '',
       createdAt: isoHoursAgo(680),
@@ -183,6 +304,8 @@ export function createSeedProperties(ownerId: string): Property[] {
       clientPhone: '+1 (512) 555-0188',
       description:
         'Single-story architectural limestone villa with floor-to-ceiling glass, reflection courtyard pool, and mature privacy hedging.',
+      bedrooms: 3,
+      bathrooms: 3,
       imageUrl: SEED_IMAGES.greenVilla,
       soldMonth: '',
       createdAt: isoHoursAgo(540),
@@ -205,6 +328,8 @@ export function createSeedProperties(ownerId: string): Property[] {
       clientPhone: '+1 (503) 555-0171',
       description:
         'Two-unit contemporary cedar-and-slate duplex townhome with independent garages, glass balconies, and clean architectural rooflines.',
+      bedrooms: 4,
+      bathrooms: 3,
       imageUrl: SEED_IMAGES.cedarDuplex,
       soldMonth: thisMonth,
       createdAt: isoHoursAgo(960),
@@ -227,6 +352,8 @@ export function createSeedProperties(ownerId: string): Property[] {
       clientPhone: '+1 (303) 555-0129',
       description:
         'Top-floor residence featuring expansive travertine terrace, frameless glass balustrades, outdoor kitchen, and sweeping skyline horizon.',
+      bedrooms: 3,
+      bathrooms: 3.5,
       imageUrl: SEED_IMAGES.skylinePenthouse,
       soldMonth: lastMonth,
       createdAt: isoHoursAgo(1440),
@@ -249,6 +376,8 @@ export function createSeedProperties(ownerId: string): Property[] {
       clientPhone: '+1 (312) 555-0165',
       description:
         'Boutique limestone commercial retail storefront along a tree-lined avenue with double-height blackened aluminum window bays.',
+      bedrooms: 0,
+      bathrooms: 2,
       imageUrl: SEED_IMAGES.mapleRetail,
       soldMonth: twoMonthsAgo,
       createdAt: isoHoursAgo(1800),
@@ -622,7 +751,7 @@ export function createSeedMessages(ownerId: string): ChatMessage[] {
       ownerId,
       role: 'assistant',
       content:
-        'Welcome to ESTSETUP. Manage listings, leads, payments, and transactions through plain conversation—for example, "Oak Street house sold for $450,000. Full payment received.", "Add lead Maya Patel for Harbor Loft", or "Show me my business summary."',
+        'Welcome to ESTSETUP AI Operations. Add listings, record sales, search your portfolio, or update buyers in plain language—for example: "Add a new three-bedroom house in Kandy for 25 million", "Oak Street house sold. Full payment received.", or "Show me all available houses under 30 million."',
       provider: 'system',
       model: 'estsetup-core',
       intent: 'welcome',

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import { auth, logOutFirebase, optionalAuthFetch, signInWithGoogle, testConnection } from '../lib/firebase';
 import {
@@ -33,9 +33,12 @@ import {
   saveWebsiteBotDoc,
   syncPropertyImages,
   updateChatMessageStatus,
+  updateOrganizationCareState,
   updateOrganizationSettings,
+  updateOrganizationWebsite,
   upsertChatThread,
 } from '../lib/firestoreStore';
+import { auditBusinessHealth } from '../lib/businessHealth';
 import {
   getCoverImageUrl,
   idbDeletePropertyImages,
@@ -46,7 +49,10 @@ import {
 import { derivePaymentStatus, formatCurrency, getMonthKey } from '../lib/businessLogic';
 import { parseLocalBusinessCommand } from '../lib/commandEngine';
 import {
+  createDefaultCarePreferences,
+  createDefaultOnboardingState,
   createDefaultOrganization,
+  createDefaultPropertyWebsite,
   createDefaultWebsiteBot,
   createInitialUsage,
   createSeedAuditLogs,
@@ -61,11 +67,18 @@ import {
 } from '../data/seedData';
 import type {
   AIStatusResponse,
+  AppErrorEvent,
+  AppRoute,
   AuditActor,
   AuditLog,
+  CareNotificationPreferences,
   ChatConversation,
   ChatMessage,
+  ConsultationBooking,
+  ConsultationCategory,
+  ConsultationStatus,
   FinancialTransaction,
+  HealthIssueSeverity,
   Lead,
   LeadDraft,
   MemberRole,
@@ -74,8 +87,11 @@ import type {
   Property,
   PropertyDraft,
   PropertyImageItem,
+  PropertyWebsiteConfig,
   ProposedOperation,
   PublicPropertyListing,
+  SupportCase,
+  SupportCaseCategory,
   TransactionDraft,
   UsageMetric,
   VisitorConversation,
@@ -87,7 +103,8 @@ const DEMO_STORAGE_KEY = 'estsetup_demo_workspace_v2';
 
 const DEFAULT_THREAD_ID = 'default';
 
-const DEMO_WIDGET_IDS = new Set(['est_mercer_demo01', 'est_mercer_leasing02']);
+const DEMO_WIDGET_IDS = new Set(['est_mercer_demo01', 'est_mercer_concierge02']);
+const DEMO_SITE_SLUGS = new Set(['mercer-real-estate']);
 
 interface DemoState {
   organization: Organization;
@@ -168,10 +185,24 @@ function loadDemoState(): DemoState {
         ? parsed.activeBotId
         : resolvedBots[0].id;
 
+    const seedPropsById = new Map(fresh.properties.map((p) => [p.id, p]));
+    const upgradedProperties = parsed.properties.map((p) => {
+      const seed = seedPropsById.get(p.id);
+      if (!seed) return p;
+      return {
+        ...p,
+        bedrooms: typeof p.bedrooms === 'number' ? p.bedrooms : seed.bedrooms,
+        bathrooms: typeof p.bathrooms === 'number' ? p.bathrooms : seed.bathrooms,
+      };
+    });
+
     return {
-      organization: parsed.organization,
+      organization: {
+        ...parsed.organization,
+        propertyWebsite: parsed.organization.propertyWebsite ?? fresh.organization.propertyWebsite,
+      },
       members: Array.isArray(parsed.members) && parsed.members.length > 0 ? parsed.members : fresh.members,
-      properties: parsed.properties,
+      properties: upgradedProperties,
       leads: Array.isArray(parsed.leads) ? parsed.leads : fresh.leads,
       transactions: Array.isArray(parsed.transactions) ? parsed.transactions : fresh.transactions,
       websiteBots: resolvedBots,
@@ -248,6 +279,10 @@ export function useWorkspace() {
   const [messages, setMessages] = useState<ChatMessage[]>(() => initialDemoRef.current!.messages);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>(() => initialDemoRef.current!.auditLogs);
   const [usage, setUsage] = useState<UsageMetric>(() => initialDemoRef.current!.usage);
+  const [resolvedRuleKeys, setResolvedRuleKeys] = useState<string[]>([]);
+  const [consultations, setConsultations] = useState<ConsultationBooking[]>([]);
+  const [supportCases, setSupportCases] = useState<SupportCase[]>([]);
+  const [errorEvents, setErrorEvents] = useState<AppErrorEvent[]>([]);
 
   const websiteBot =
     websiteBots.find((b) => b.id === activeBotId) ?? websiteBots[0] ?? createDefaultWebsiteBot(organization.ownerId);
@@ -256,6 +291,7 @@ export function useWorkspace() {
   const [chatBusy, setChatBusy] = useState(false);
   const chatInFlightRef = useRef(false);
   const [localPreviewMode, setLocalPreviewMode] = useState(false);
+  const lastHealthSyncDigestRef = useRef<string>('');
 
   const showToast = useCallback((text: string, tone: 'success' | 'error' = 'success') => {
     setToast({ text, tone });
@@ -418,7 +454,7 @@ export function useWorkspace() {
     usage,
   ]);
 
-  // Keep server's public widget projections synced across all bots (strictly public-safe fields only!)
+  // Keep server's public widget & branded property website projections synced (strictly public-safe fields only!)
   useEffect(() => {
     if (!authReady || loading) return;
     const timer = window.setTimeout(() => {
@@ -437,6 +473,8 @@ export function useWorkspace() {
             propertyType: p.propertyType,
             price: p.price,
             status: p.status,
+            bedrooms: p.bedrooms,
+            bathrooms: p.bathrooms,
             description: p.description.slice(0, 600),
             imageUrl: p.imageUrl.length <= 350_000 ? p.imageUrl : '',
           }));
@@ -470,18 +508,93 @@ export function useWorkspace() {
           // Non-fatal during offline states
         });
       }
+
+      const siteCfg =
+        organization.propertyWebsite ??
+        createDefaultPropertyWebsite(
+          organization.ownerId,
+          organization.businessName,
+          organization.contactEmail,
+          organization.contactPhone,
+          websiteBots[0]?.widgetId || ''
+        );
+      if (isCloudAuthed || DEMO_SITE_SLUGS.has(siteCfg.slug)) {
+        const siteListings: PublicPropertyListing[] = properties
+          .filter((p) => p.published !== false && (p.status === 'Available' || p.status === 'Reserved'))
+          .map((p) => ({
+            id: p.id,
+            code: p.code,
+            name: p.name,
+            address: p.address,
+            propertyType: p.propertyType,
+            price: p.price,
+            status: p.status,
+            bedrooms: p.bedrooms,
+            bathrooms: p.bathrooms,
+            landSize: p.landSize,
+            floorArea: p.floorArea,
+            amenities: p.amenities,
+            features: p.features,
+            featured: Boolean(p.featured),
+            published: true,
+            description: p.description.slice(0, 600),
+            imageUrl: p.imageUrl.length <= 350_000 ? p.imageUrl : '',
+          }));
+
+        optionalAuthFetch('/api/site/register', {
+          method: 'POST',
+          body: JSON.stringify({
+            slug: siteCfg.slug,
+            businessName: siteCfg.businessDisplayName || organization.businessName,
+            headline: siteCfg.headline,
+            tagline: siteCfg.tagline,
+            aboutText: siteCfg.aboutText,
+            logoUrl: siteCfg.logoUrl,
+            brandColor: siteCfg.brandColor,
+            accentColor: siteCfg.accentColor,
+            contactEmail: siteCfg.contactEmail || organization.contactEmail,
+            contactPhone: siteCfg.contactPhone || organization.contactPhone,
+            officeAddress: siteCfg.officeAddress,
+            customDomain: siteCfg.customDomain,
+            seoTitle: siteCfg.seoTitle,
+            seoDescription: siteCfg.seoDescription,
+            published: siteCfg.published,
+            featuredWidgetId: siteCfg.featuredWidgetId || websiteBots[0]?.widgetId || '',
+            currency: organization.currency,
+            templateId: siteCfg.templateId || 'luxury',
+            fontPairing: siteCfg.fontPairing || 'editorial',
+            faviconUrl: siteCfg.faviconUrl || '',
+            heroImageUrl: siteCfg.heroImageUrl || '',
+            heroCtaText: siteCfg.heroCtaText || 'Browse Properties',
+            featuredHeading: siteCfg.featuredHeading || 'Signature Residences',
+            footerText: siteCfg.footerText || '',
+            navLinks: siteCfg.navLinks,
+            sections: siteCfg.sections,
+            socialLinks: siteCfg.socialLinks,
+            publicListings: siteListings,
+          }),
+        }).catch(() => {
+          // Non-fatal during offline states
+        });
+      }
     }, 600);
 
     return () => window.clearTimeout(timer);
   }, [
     authReady,
     loading,
+    workspaceMode,
+    firebaseUser,
     websiteBots,
     properties,
+    organization.ownerId,
     organization.businessName,
+    organization.contactEmail,
+    organization.contactPhone,
     organization.currency,
     organization.aiSettings,
     organization.includedMessages,
+    organization.propertyWebsite,
   ]);
 
   const signIn = useCallback(async () => {
@@ -766,8 +879,33 @@ export function useWorkspace() {
           `Updated ${patch.name ?? existing.name} (${nextStatus}, ${formatCurrency(nextPrice, organization.currency)}).`,
         amount: auditAmount,
       });
+
+      // Keep Sales ledger automatically in sync if a listing transitions to Sold manually
+      if (
+        existing.status !== 'Sold' &&
+        nextStatus === 'Sold' &&
+        auditAction === 'property_updated' &&
+        !transactions.some((t) => t.propertyId === id && t.type === 'Sale' && t.status === 'Completed')
+      ) {
+        await recordTransaction(
+          {
+            propertyId: id,
+            propertyName: patch.name ?? existing.name,
+            type: 'Sale',
+            status: 'Completed',
+            amount: nextPrice,
+            partyName: patch.clientName ?? existing.clientName ?? 'Buyer',
+            paymentMethod: 'Wire',
+            referenceCode: '',
+            notes: `Recorded automatically when ${patch.name ?? existing.name} was marked Sold.`,
+            idempotencyKey: `manual_sale_${id}_${nextSoldMonth || getMonthKey()}`,
+            occurredAt: new Date().toISOString(),
+          },
+          actor
+        );
+      }
     },
-    [properties, workspaceMode, firebaseUser, organization.currency, recordAudit, savePropertyImages]
+    [properties, transactions, workspaceMode, firebaseUser, organization.currency, recordAudit, savePropertyImages, recordTransaction]
   );
 
   const deleteProperty = useCallback(
@@ -1254,6 +1392,45 @@ export function useWorkspace() {
     [workspaceMode, firebaseUser, organization.id, recordAudit, showToast]
   );
 
+  const savePropertyWebsite = useCallback(
+    async (cfg: PropertyWebsiteConfig) => {
+      const cleaned: PropertyWebsiteConfig = {
+        ...cfg,
+        slug:
+          cfg.slug
+            .trim()
+            .toLowerCase()
+            .replace(/[^a-z0-9-]+/g, '-')
+            .replace(/^-+|-+$/g, '')
+            .slice(0, 60) || 'agency-site',
+        updatedAt: new Date().toISOString(),
+      };
+      if (workspaceMode === 'cloud' && firebaseUser) {
+        await updateOrganizationWebsite(firebaseUser.uid, cleaned);
+      }
+      setOrganization((prev) => ({
+        ...prev,
+        propertyWebsite: cleaned,
+        updatedAt: new Date().toISOString(),
+      }));
+      await recordAudit({
+        actor: 'user',
+        action: 'website_updated',
+        entityType: 'website_bot',
+        entityId: cleaned.slug,
+        entityName: `${organization.businessName} Website`,
+        summary: `Updated branded property website (/site/${cleaned.slug}).`,
+        amount: 0,
+      });
+      showToast(
+        cleaned.hasUnpublishedDraft
+          ? 'Website draft saved.'
+          : 'Property website updated and published.'
+      );
+    },
+    [workspaceMode, firebaseUser, organization.businessName, recordAudit, showToast]
+  );
+
   const incrementUsage = useCallback(
     async (source: 'groq' | 'openrouter' | 'local_preview', tokens: number) => {
       const monthKey = getMonthKey();
@@ -1537,12 +1714,15 @@ export function useWorkspace() {
               clientEmail: op.clientEmail || '',
               clientPhone: op.clientPhone || '',
               description: op.description || `Property added via AI conversation at ${op.address}.`,
+              bedrooms: op.bedrooms,
+              bathrooms: op.bathrooms,
               imageUrl: SEED_IMAGES.oakStreet,
+              imageCount: 1,
               soldMonth: '',
             },
             actor
           );
-          return `Added "${created.name}" (#${created.code}) at ${created.address}. List price: ${formatCurrency(created.price, organization.currency)}. Status: Available.`;
+          return `Added "${created.name}" (#${created.code}) at ${created.address}. List price: ${formatCurrency(created.price, organization.currency)}. Status: Available. You can upload property photos from My Properties.`;
         }
         case 'delete_property': {
           if (!op.propertyId) throw new Error('Missing property to delete.');
@@ -1837,6 +2017,382 @@ export function useWorkspace() {
     ]
   );
 
+  // ---- BUSINESS CARE AI, MONITORING, CONSULTATIONS & SUPPORT CASES ----
+
+  const businessHealthReport = useMemo(
+    () =>
+      auditBusinessHealth({
+        organization,
+        properties,
+        leads,
+        transactions,
+        websiteBots,
+        errorEvents,
+        resolvedRuleKeys,
+      }),
+    [organization, properties, leads, transactions, websiteBots, errorEvents, resolvedRuleKeys]
+  );
+
+  const refreshCareRecords = useCallback(async () => {
+    if (!authReady) return;
+    const orgQuery = encodeURIComponent(organization.id);
+    try {
+      const [consRes, caseRes] = await Promise.all([
+        optionalAuthFetch(`/api/consultations?orgId=${orgQuery}`),
+        optionalAuthFetch(`/api/support-cases?orgId=${orgQuery}`),
+      ]);
+      if (consRes.ok) {
+        const d = (await consRes.json()) as { consultations?: ConsultationBooking[] };
+        setConsultations(d.consultations ?? []);
+      }
+      if (caseRes.ok) {
+        const d = (await caseRes.json()) as {
+          cases?: SupportCase[];
+          errorEvents?: AppErrorEvent[];
+        };
+        setSupportCases(d.cases ?? []);
+        setErrorEvents(d.errorEvents ?? []);
+      }
+    } catch {
+      // Offline resilient
+    }
+  }, [authReady, organization.id]);
+
+  useEffect(() => {
+    if (!authReady || loading) return;
+    void refreshCareRecords();
+  }, [authReady, loading, refreshCareRecords]);
+
+  // Debounced lightweight health snapshot sync for Customer Success monitoring (respects opt-out)
+  useEffect(() => {
+    if (!authReady || loading) return;
+    const carePrefs = organization.carePreferences ?? createDefaultCarePreferences();
+    if (!carePrefs.enableHealthMonitoring) return;
+
+    const weekAgo = Date.now() - 7 * 24 * 3_600_000;
+    const errorCount7d = errorEvents.filter((e) => Date.parse(e.occurredAt) >= weekAgo).length;
+    const unfollowedLeadsCount =
+      businessHealthReport.openIssues.find((i) => i.ruleKey === 'unfollowed_buyer_inquiries')?.evidenceCount ?? 0;
+
+    const payload = {
+      orgId: organization.id,
+      businessName: organization.businessName,
+      ownerName: organization.ownerName,
+      contactEmail: organization.contactEmail,
+      overallStatus: businessHealthReport.overallStatus,
+      onboardingCompletionPercent: businessHealthReport.onboardingCompletionPercent,
+      openIssuesCount: businessHealthReport.counts.totalOpen,
+      criticalCount: businessHealthReport.counts.critical,
+      highCount: businessHealthReport.counts.high,
+      unfollowedLeadsCount,
+      errorCount7d,
+      allowSupportDiagnostics: carePrefs.allowSupportDiagnostics,
+      monitoringDisclosedAt: carePrefs.monitoringDisclosedAt,
+      topSignals: businessHealthReport.openIssues.slice(0, 6).map((i) => ({
+        ruleKey: i.ruleKey,
+        severity: i.severity,
+        title: i.title,
+        category: i.category,
+        evidenceCount: i.evidenceCount,
+        recommendedAction: i.recommendedAction,
+      })),
+    };
+
+    const digest = JSON.stringify(payload);
+    if (digest === lastHealthSyncDigestRef.current) return;
+
+    const timer = window.setTimeout(() => {
+      lastHealthSyncDigestRef.current = digest;
+      optionalAuthFetch('/api/business-care/health-sync', {
+        method: 'POST',
+        body: digest,
+      }).catch(() => {});
+    }, 1500);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    authReady,
+    loading,
+    organization.id,
+    organization.businessName,
+    organization.ownerName,
+    organization.contactEmail,
+    organization.carePreferences,
+    businessHealthReport,
+    errorEvents,
+  ]);
+
+  const resolveHealthIssue = useCallback(
+    async (ruleKey: string) => {
+      setResolvedRuleKeys((prev) => (prev.includes(ruleKey) ? prev : [...prev, ruleKey]));
+      await recordAudit({
+        actor: 'user',
+        action: 'health_issue_resolved',
+        entityType: 'business_health',
+        entityId: ruleKey,
+        entityName: ruleKey.replace(/_/g, ' '),
+        summary: `Marked Business Health item "${ruleKey.replace(/_/g, ' ')}" as resolved.`,
+        amount: 0,
+      });
+      showToast('Marked recommendation as resolved.');
+    },
+    [recordAudit, showToast]
+  );
+
+  const reopenHealthIssue = useCallback((ruleKey: string) => {
+    setResolvedRuleKeys((prev) => prev.filter((k) => k !== ruleKey));
+  }, []);
+
+  const toggleOnboardingStep = useCallback(
+    async (stepId: string) => {
+      const current = organization.onboardingState ?? createDefaultOnboardingState();
+      const exists = current.completedStepIds.includes(stepId);
+      const nextState = {
+        ...current,
+        completedStepIds: exists
+          ? current.completedStepIds.filter((s) => s !== stepId)
+          : [...current.completedStepIds, stepId],
+        lastGuidedAt: new Date().toISOString(),
+      };
+      if (workspaceMode === 'cloud' && firebaseUser) {
+        await updateOrganizationCareState(firebaseUser.uid, { onboardingState: nextState });
+      }
+      setOrganization((prev) => ({
+        ...prev,
+        onboardingState: nextState,
+        updatedAt: new Date().toISOString(),
+      }));
+    },
+    [organization.onboardingState, workspaceMode, firebaseUser]
+  );
+
+  const saveCarePreferences = useCallback(
+    async (prefs: CareNotificationPreferences) => {
+      if (workspaceMode === 'cloud' && firebaseUser) {
+        await updateOrganizationCareState(firebaseUser.uid, { carePreferences: prefs });
+      }
+      setOrganization((prev) => ({
+        ...prev,
+        carePreferences: prefs,
+        updatedAt: new Date().toISOString(),
+      }));
+      await recordAudit({
+        actor: 'user',
+        action: 'care_preferences_updated',
+        entityType: 'business_health',
+        entityId: organization.id,
+        entityName: organization.businessName,
+        summary: `Updated Business Care monitoring & digest preferences (${prefs.digestFrequency}).`,
+        amount: 0,
+      });
+      showToast('Monitoring & alert preferences updated.');
+    },
+    [workspaceMode, firebaseUser, organization.id, organization.businessName, recordAudit, showToast]
+  );
+
+  const bookConsultation = useCallback(
+    async (input: {
+      requesterName: string;
+      requesterEmail: string;
+      requesterPhone: string;
+      category: ConsultationCategory;
+      date: string;
+      timeSlot: string;
+      timezone: string;
+      notes: string;
+    }): Promise<{ ok: true; booking: ConsultationBooking } | { ok: false; error: string }> => {
+      const res = await optionalAuthFetch('/api/consultations', {
+        method: 'POST',
+        body: JSON.stringify({
+          orgId: organization.id,
+          businessName: organization.businessName,
+          ...input,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        booking?: ConsultationBooking;
+        error?: string;
+      };
+      if (!res.ok || !data.booking) {
+        return { ok: false, error: data.error || 'Could not complete consultation booking.' };
+      }
+      setConsultations((prev) => [data.booking!, ...prev]);
+      await recordAudit({
+        actor: 'user',
+        action: 'consultation_booked',
+        entityType: 'consultation',
+        entityId: data.booking.id,
+        entityName: data.booking.category,
+        summary: `Booked consultation (${data.booking.confirmationCode}) for ${data.booking.date} at ${data.booking.timeSlot}.`,
+        amount: 0,
+      });
+      showToast(`Consultation requested (${data.booking.confirmationCode}).`);
+      return { ok: true, booking: data.booking };
+    },
+    [organization.id, organization.businessName, recordAudit, showToast]
+  );
+
+  const updateConsultation = useCallback(
+    async (
+      bookingId: string,
+      patch: { date?: string; timeSlot?: string; notes?: string; status?: ConsultationStatus }
+    ): Promise<{ ok: true; booking: ConsultationBooking } | { ok: false; error: string }> => {
+      const res = await optionalAuthFetch(`/api/consultations/${encodeURIComponent(bookingId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ orgId: organization.id, ...patch }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        booking?: ConsultationBooking;
+        error?: string;
+      };
+      if (!res.ok || !data.booking) {
+        return { ok: false, error: data.error || 'Could not update consultation.' };
+      }
+      setConsultations((prev) => prev.map((b) => (b.id === bookingId ? data.booking! : b)));
+      showToast(
+        patch.status === 'cancelled' ? 'Consultation cancelled.' : 'Consultation schedule updated.'
+      );
+      return { ok: true, booking: data.booking };
+    },
+    [organization.id, showToast]
+  );
+
+  const requestSupportCase = useCallback(
+    async (input: {
+      category: SupportCaseCategory;
+      severity: HealthIssueSeverity;
+      title: string;
+      supportingEvidence: string[];
+      recommendedNextAction: string;
+      linkedIssueId?: string;
+    }): Promise<{ ok: true; supportCase: SupportCase } | { ok: false; error: string }> => {
+      const res = await optionalAuthFetch('/api/support-cases', {
+        method: 'POST',
+        body: JSON.stringify({
+          orgId: organization.id,
+          businessName: organization.businessName,
+          contactEmail: organization.contactEmail,
+          ...input,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        supportCase?: SupportCase;
+        error?: string;
+      };
+      if (!res.ok || !data.supportCase) {
+        return { ok: false, error: data.error || 'Could not send support request.' };
+      }
+      setSupportCases((prev) => {
+        const exists = prev.some((c) => c.id === data.supportCase!.id);
+        return exists
+          ? prev.map((c) => (c.id === data.supportCase!.id ? data.supportCase! : c))
+          : [data.supportCase!, ...prev];
+      });
+      await recordAudit({
+        actor: 'user',
+        action: 'support_case_requested',
+        entityType: 'support_case',
+        entityId: data.supportCase.id,
+        entityName: data.supportCase.title,
+        summary: `Requested customer support assistance: ${data.supportCase.title}.`,
+        amount: 0,
+      });
+      showToast('Support assistance request submitted.');
+      return { ok: true, supportCase: data.supportCase };
+    },
+    [organization.id, organization.businessName, organization.contactEmail, recordAudit, showToast]
+  );
+
+  const reportAppError = useCallback(
+    async (surface: string, errorCode: string, message: string) => {
+      try {
+        const res = await optionalAuthFetch('/api/telemetry/error', {
+          method: 'POST',
+          body: JSON.stringify({
+            orgId: organization.id,
+            surface,
+            errorCode,
+            message,
+            businessName: organization.businessName,
+            contactEmail: organization.contactEmail,
+          }),
+        });
+        if (res.ok) {
+          const data = (await res.json()) as { event?: AppErrorEvent };
+          if (data.event) {
+            setErrorEvents((prev) => [data.event!, ...prev].slice(0, 40));
+          }
+        }
+      } catch {
+        // Never throw inside error telemetry reporter
+      }
+    },
+    [organization.id, organization.businessName, organization.contactEmail]
+  );
+
+  const askBusinessCareGuide = useCallback(
+    async (
+      question: string,
+      currentRoute: AppRoute,
+      history: Array<{ role: 'user' | 'assistant'; content: string }>
+    ): Promise<{
+      reply: string;
+      steps: string[];
+      targetRoute?: AppRoute;
+      suggestConsultation: boolean;
+    }> => {
+      const nextMilestone = businessHealthReport.onboardingMilestones.find((m) => !m.completed) ?? null;
+      const res = await optionalAuthFetch('/api/business-care/guide', {
+        method: 'POST',
+        body: JSON.stringify({
+          question,
+          currentRoute,
+          businessName: organization.businessName,
+          overallStatus: businessHealthReport.overallStatus,
+          onboardingCompletionPercent: businessHealthReport.onboardingCompletionPercent,
+          openIssues: businessHealthReport.openIssues.slice(0, 8).map((i) => ({
+            title: i.title,
+            severity: i.severity,
+            recommendedAction: i.recommendedAction,
+            targetRoute: i.targetRoute,
+            evidenceCount: i.evidenceCount,
+          })),
+          nextMilestone: nextMilestone
+            ? {
+                title: nextMilestone.title,
+                plainSummary: nextMilestone.plainSummary,
+                targetRoute: nextMilestone.targetRoute,
+                actionLabel: nextMilestone.actionLabel,
+              }
+            : null,
+          history,
+        }),
+      });
+      if (!res.ok) {
+        return {
+          reply:
+            'Here is the clearest next step based on your workspace: review your open recommendations in Business Health or schedule a short live walkthrough with our team.',
+          steps: ['Open Business Health from the left menu.', 'Click Fix now next to the highest-priority item.'],
+          targetRoute: 'health',
+          suggestConsultation: true,
+        };
+      }
+      const data = (await res.json()) as {
+        reply: string;
+        steps: string[];
+        targetRoute?: AppRoute;
+        suggestConsultation: boolean;
+      };
+      return {
+        reply: data.reply,
+        steps: data.steps ?? [],
+        targetRoute: data.targetRoute,
+        suggestConsultation: Boolean(data.suggestConsultation),
+      };
+    },
+    [businessHealthReport, organization.businessName]
+  );
+
   return {
     firebaseUser,
     authReady,
@@ -1862,6 +2418,10 @@ export function useWorkspace() {
     chatBusy,
     localPreviewMode,
     setLocalPreviewMode,
+    businessHealthReport,
+    consultations,
+    supportCases,
+    errorEvents,
     signIn,
     signOut,
     resetDemoWorkspace,
@@ -1886,12 +2446,23 @@ export function useWorkspace() {
     verifyBotDomain,
     syncWidgetLeads,
     saveOrgSettings,
+    savePropertyWebsite,
     createConversation,
     selectConversation,
     deleteConversation,
     sendChatMessage,
     confirmPendingOperation,
     cancelPendingOperation,
+    resolveHealthIssue,
+    reopenHealthIssue,
+    toggleOnboardingStep,
+    saveCarePreferences,
+    bookConsultation,
+    updateConsultation,
+    requestSupportCase,
+    reportAppError,
+    askBusinessCareGuide,
+    refreshCareRecords,
     showToast,
   };
 }

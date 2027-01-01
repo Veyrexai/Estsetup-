@@ -24,6 +24,9 @@
         "notifyUsage": { "type": "boolean" },
         "aiSettings": { "type": "object" },
         "securitySettings": { "type": "object" },
+        "propertyWebsite": { "type": "object" },
+        "carePreferences": { "type": "object" },
+        "onboardingState": { "type": "object" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -86,6 +89,14 @@
         "sellerEmail": { "type": "string", "maxLength": 160 },
         "sellerPhone": { "type": "string", "maxLength": 40 },
         "description": { "type": "string", "maxLength": 1500 },
+        "bedrooms": { "type": "number" },
+        "bathrooms": { "type": "number" },
+        "landSize": { "type": "string", "maxLength": 60 },
+        "floorArea": { "type": "string", "maxLength": 60 },
+        "amenities": { "type": "array", "maxItems": 25 },
+        "features": { "type": "array", "maxItems": 25 },
+        "featured": { "type": "boolean" },
+        "published": { "type": "boolean" },
         "imageUrl": { "type": "string", "maxLength": 350000 },
         "imageCount": { "type": "number" },
         "soldMonth": { "type": "string", "maxLength": 7, "pattern": "^(\\d{4}-\\d{2})?$" },
@@ -251,7 +262,7 @@
         "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "actor": { "type": "string", "enum": ["user", "ai_groq", "ai_openrouter", "local_preview", "website_bot", "platform_admin"] },
         "action": { "type": "string", "minLength": 1, "maxLength": 80 },
-        "entityType": { "type": "string", "enum": ["property", "payment", "lead", "transaction", "member", "website_bot", "settings", "subscription", "system"] },
+        "entityType": { "type": "string", "enum": ["property", "payment", "lead", "transaction", "member", "website_bot", "settings", "subscription", "consultation", "support_case", "business_health", "system"] },
         "entityId": { "type": "string", "maxLength": 128 },
         "entityName": { "type": "string", "maxLength": 160 },
         "summary": { "type": "string", "minLength": 1, "maxLength": 500 },
@@ -276,6 +287,65 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerId", "monthKey", "messagesUsed", "groqCalls", "openRouterFallbackCalls", "localPreviewCalls", "tokensEstimated", "updatedAt"]
+    },
+    "ConsultationBooking": {
+      "title": "ConsultationBooking",
+      "description": "Human advisory and support consultation booking scoped strictly to a tenant organization.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "requesterName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "requesterEmail": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "requesterPhone": { "type": "string", "maxLength": 40 },
+        "category": { "type": "string", "enum": ["Onboarding & First Setup", "Property Portfolio & Pricing", "Branded Website & Domain", "Lead Follow-Up & Conversion", "Sales & Financial Tracking", "Technical Support"] },
+        "date": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "timeSlot": { "type": "string", "maxLength": 16 },
+        "timezone": { "type": "string", "maxLength": 64 },
+        "notes": { "type": "string", "maxLength": 1200 },
+        "status": { "type": "string", "enum": ["requested", "confirmed", "rescheduled", "completed", "cancelled"] },
+        "confirmationCode": { "type": "string", "maxLength": 32 },
+        "videoMeetingUrl": { "type": "string", "maxLength": 300 },
+        "assignedSpecialist": { "type": "string", "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "businessName", "requesterName", "requesterEmail", "category", "date", "timeSlot", "status", "confirmationCode", "createdAt", "updatedAt"]
+    },
+    "SupportCase": {
+      "title": "SupportCase",
+      "description": "Customer Success & Support case created by customer request or AI health signal with mandatory human verification tracking.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "contactEmail": { "type": "string", "maxLength": 160 },
+        "category": { "type": "string", "enum": ["Repeated Technical Failures", "Incomplete Onboarding", "Operational Issue", "Customer Assistance Request", "Unresolved Portfolio Alert"] },
+        "severity": { "type": "string", "enum": ["critical", "high", "medium", "low"] },
+        "origin": { "type": "string", "enum": ["customer_request", "ai_signal"] },
+        "humanVerified": { "type": "boolean" },
+        "requiresHumanReview": { "type": "boolean" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "recommendedNextAction": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["open", "in_review", "waiting_customer", "resolved"] },
+        "assignedRep": { "type": "string", "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "businessName", "category", "severity", "origin", "humanVerified", "requiresHumanReview", "title", "status", "createdAt", "updatedAt"]
+    },
+    "AppErrorEvent": {
+      "title": "AppErrorEvent",
+      "description": "Sanitized tenant application error signal used for Business Care AI reliability auditing.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "surface": { "type": "string", "maxLength": 80 },
+        "errorCode": { "type": "string", "maxLength": 64 },
+        "message": { "type": "string", "maxLength": 300 },
+        "occurredAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "surface", "errorCode", "message", "occurredAt"]
     }
   },
   "firestore": {
@@ -326,6 +396,18 @@
     "/organizations/{orgId}/usage/{monthKey}": {
       "schema": { "$ref": "#/entities/UsageMetric" },
       "description": "Monthly AI provider and token usage counters per tenant."
+    },
+    "/organizations/{orgId}/consultations/{consultationId}": {
+      "schema": { "$ref": "#/entities/ConsultationBooking" },
+      "description": "Scheduled human advisory and support consultation appointments per tenant."
+    },
+    "/organizations/{orgId}/supportCases/{caseId}": {
+      "schema": { "$ref": "#/entities/SupportCase" },
+      "description": "Customer Success support cases combining customer assistance requests and AI health signals."
+    },
+    "/organizations/{orgId}/errorEvents/{errorId}": {
+      "schema": { "$ref": "#/entities/AppErrorEvent" },
+      "description": "Sanitized application error telemetry scoped per tenant."
     }
   }
 }

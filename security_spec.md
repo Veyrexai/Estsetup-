@@ -23,3 +23,16 @@
 10. ID poisoning: creating `/organizations/uid/websiteBots/invalid$id!with*badchars`.
 11. Timestamp forgery: sending a fake past `createdAt` instead of `request.time`.
 12. Cross-bot ID reassignment on update: mutating immutable `widgetId` or `ownerId` on an existing `websiteBots` document.
+
+## 3. Business Care AI, Consultations & Customer Success Invariants
+1. `carePreferences` and `onboardingState` on `/organizations/{orgId}` validate strict schema allowlists (`digestFrequency in ['realtime', 'daily', 'weekly']`, bounded arrays/strings) and are editable only by verified organization owners (`isVerifiedOwner(orgId)`).
+2. `consultations` under `/organizations/{orgId}/consultations/{consultationId}` enforce `orgId == request.auth.uid` on create, immutable `orgId` and `createdAt`, and split update permissions so tenant owners can only adjust `date`, `timeSlot`, `timezone`, `notes`, `status`, and `updatedAt` while platform admins (`buyern16@gmail.com` with verified email) manage `videoMeetingUrl`, `videoProviderConfigured`, and `assignedSpecialist`.
+3. `supportCases` under `/organizations/{orgId}/supportCases/{caseId}` enforce `humanVerified == false` on tenant creation, prevent tenant owners from setting `humanVerified: true` or `assignedRep`, and never permit delete (`allow delete: if false`).
+4. `errorEvents` under `/organizations/{orgId}/errorEvents/{errorId}` are immutable append-only telemetry records created by verified owners with bounded fields and `occurredAt == request.time`.
+5. Attack Payloads Blocked:
+   - Tenant attempting to create a pre-verified support case (`humanVerified: true`).
+   - Tenant attempting to escalate `assignedRep` or flip `humanVerified` on update.
+   - Cross-tenant read/write on `/organizations/otherUid/consultations/*` or `supportCases/*`.
+   - Unverified email creating consultations, support cases, or error telemetry.
+   - Client attempting to delete support cases, consultations, or error telemetry records.
+

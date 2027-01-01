@@ -1,6 +1,19 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { PublicWidgetSnapshot, VisitorConversation } from '../src/types/domain.ts';
+import type {
+  AppErrorEvent,
+  ConsultationBooking,
+  HealthIssueSeverity,
+  InboxThread,
+  PublicSiteSnapshot,
+  PublicWidgetSnapshot,
+  SupportCase,
+  VisitorConversation,
+} from '../src/types/domain.ts';
+
+export interface StoredInboxThread extends InboxThread {
+  visitorToken: string;
+}
 
 export interface WidgetLeadSubmission {
   id: string;
@@ -42,13 +55,61 @@ export interface SecurityEvent {
   detail: string;
 }
 
+export interface StoredSiteRecord {
+  snapshot: PublicSiteSnapshot;
+  ownerUid: string;
+  orgId: string;
+  updatedAt: string;
+}
+
+export interface TenantHealthSnapshot {
+  orgId: string;
+  businessName: string;
+  ownerName: string;
+  contactEmail: string;
+  overallStatus: 'Strong' | 'Needs Attention' | 'Critical';
+  onboardingCompletionPercent: number;
+  openIssuesCount: number;
+  criticalCount: number;
+  highCount: number;
+  unfollowedLeadsCount: number;
+  errorCount7d: number;
+  allowSupportDiagnostics: boolean;
+  monitoringDisclosedAt: string;
+  topSignals: Array<{
+    ruleKey: string;
+    severity: HealthIssueSeverity;
+    title: string;
+    category: string;
+    evidenceCount: number;
+    recommendedAction: string;
+  }>;
+  lastSyncedAt: string;
+}
+
+export interface AdminAuditRecord {
+  id: string;
+  adminEmail: string;
+  action: string;
+  targetOrgId: string;
+  detail: string;
+  createdAt: string;
+}
+
 export interface PersistentStoreState {
   version: number;
   widgets: Record<string, StoredWidgetRecord>;
+  sites: Record<string, StoredSiteRecord>;
   leads: Record<string, WidgetLeadSubmission[]>;
   conversations: Record<string, VisitorConversation[]>;
+  inboxThreads: Record<string, StoredInboxThread[]>;
   idempotency: Record<string, { timestamp: number; response: unknown }>;
   securityLogs: SecurityEvent[];
+  consultations: ConsultationBooking[];
+  supportCases: SupportCase[];
+  errorEvents: AppErrorEvent[];
+  tenantHealthSnapshots: Record<string, TenantHealthSnapshot>;
+  adminAuditLogs: AdminAuditRecord[];
 }
 
 function resolveStorePath(): string {
@@ -60,12 +121,19 @@ function resolveStorePath(): string {
 
 function createEmptyState(): PersistentStoreState {
   return {
-    version: 1,
+    version: 2,
     widgets: {},
+    sites: {},
     leads: {},
     conversations: {},
+    inboxThreads: {},
     idempotency: {},
     securityLogs: [],
+    consultations: [],
+    supportCases: [],
+    errorEvents: [],
+    tenantHealthSnapshots: {},
+    adminAuditLogs: [],
   };
 }
 
@@ -83,12 +151,19 @@ export function getPersistentStore(): PersistentStoreState {
       const raw = fs.readFileSync(targetPath, 'utf8');
       const parsed = JSON.parse(raw) as Partial<PersistentStoreState>;
       cachedState = {
-        version: 1,
+        version: 2,
         widgets: parsed.widgets ?? {},
+        sites: parsed.sites ?? {},
         leads: parsed.leads ?? {},
         conversations: parsed.conversations ?? {},
+        inboxThreads: parsed.inboxThreads ?? {},
         idempotency: parsed.idempotency ?? {},
         securityLogs: Array.isArray(parsed.securityLogs) ? parsed.securityLogs : [],
+        consultations: Array.isArray(parsed.consultations) ? parsed.consultations : [],
+        supportCases: Array.isArray(parsed.supportCases) ? parsed.supportCases : [],
+        errorEvents: Array.isArray(parsed.errorEvents) ? parsed.errorEvents : [],
+        tenantHealthSnapshots: parsed.tenantHealthSnapshots ?? {},
+        adminAuditLogs: Array.isArray(parsed.adminAuditLogs) ? parsed.adminAuditLogs : [],
       };
       loadedPath = targetPath;
       return cachedState;

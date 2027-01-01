@@ -2,6 +2,8 @@ import React, { useRef, useState } from 'react';
 import {
   Camera,
   Check,
+  ChevronLeft,
+  ChevronRight,
   ImagePlus,
   Loader2,
   RefreshCw,
@@ -102,6 +104,15 @@ export const PropertyImageUploader: React.FC<PropertyImageUploaderProps> = ({
     setDragging(false);
     if (processing || remaining === 0) return;
     processFiles(e.dataTransfer.files);
+  }
+
+  function moveImage(index: number, delta: -1 | 1) {
+    const target = index + delta;
+    if (target < 0 || target >= images.length) return;
+    const copy = [...images];
+    const [moved] = copy.splice(index, 1);
+    copy.splice(target, 0, moved);
+    onChange(normalizeCoverImages(copy));
   }
 
   const pct = progress.total > 0 ? Math.round((progress.done / progress.total) * 100) : 0;
@@ -278,7 +289,27 @@ export const PropertyImageUploader: React.FC<PropertyImageUploaderProps> = ({
                 <span className="text-[10px] font-mono text-[#6E7785] truncate tabular-nums">
                   {img.sizeBytes > 0 ? formatBytes(img.sizeBytes) : `#${index + 1}`}
                 </span>
-                <div className="flex items-center gap-1 shrink-0">
+                <div className="flex items-center gap-0.5 shrink-0">
+                  <button
+                    type="button"
+                    title="Move photo left"
+                    aria-label={`Move photo ${index + 1} earlier`}
+                    disabled={index === 0}
+                    onClick={() => moveImage(index, -1)}
+                    className="p-1 rounded-md text-[#5A6270] hover:text-[#111318] hover:bg-[#F1F3F5] disabled:opacity-30 transition-colors"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    title="Move photo right"
+                    aria-label={`Move photo ${index + 1} later`}
+                    disabled={index === images.length - 1}
+                    onClick={() => moveImage(index, 1)}
+                    className="p-1 rounded-md text-[#5A6270] hover:text-[#111318] hover:bg-[#F1F3F5] disabled:opacity-30 transition-colors"
+                  >
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
                   <button
                     type="button"
                     title="Replace photo"

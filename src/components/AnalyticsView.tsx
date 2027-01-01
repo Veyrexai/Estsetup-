@@ -8,6 +8,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import { ArrowRight } from 'lucide-react';
 import { PortfolioGrowthChart } from './PortfolioGrowthChart';
 import type {
   AppRoute,
@@ -17,8 +18,13 @@ import type {
   Property,
   UsageMetric,
 } from '../types/domain';
-import { calculatePortfolioStats, formatCompactCurrency, formatCurrency } from '../lib/businessLogic';
+import {
+  calculatePortfolioStats,
+  formatCompactCurrency,
+  formatCurrency,
+} from '../lib/businessLogic';
 import { calculateBillingSummary } from '../lib/pricing';
+import { Button, Card, KpiCard, PageHeader, SectionHeader } from './ui';
 
 interface AnalyticsViewProps {
   organization: Organization;
@@ -39,7 +45,10 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
 }) => {
   const currency = organization.currency;
   const stats = useMemo(() => calculatePortfolioStats(properties), [properties]);
-  const billing = useMemo(() => calculateBillingSummary(organization, usage), [organization, usage]);
+  const billing = useMemo(
+    () => calculateBillingSummary(organization, usage),
+    [organization, usage]
+  );
 
   const leadFunnel = useMemo(() => {
     const stages = ['New', 'Contacted', 'Viewing Scheduled', 'Offer Made', 'Won'] as const;
@@ -63,19 +72,47 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
 
   return (
     <div className="space-y-6 animate-panel-in">
-      <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        {[
-          { label: 'Average closed sale', value: formatCompactCurrency(avgSalePrice, currency), sub: `${stats.soldProperties} closed deals` },
-          { label: 'Collected rate', value: stats.soldVolumeValue > 0 ? `${Math.min(100, Math.round((stats.collectedPayments / (stats.soldVolumeValue + 1)) * 100))}%` : '0%', sub: formatCurrency(stats.collectedPayments, currency) },
-          { label: 'Lead progression', value: `${conversionRate}%`, sub: `${leads.length} total inquiries` },
-          { label: 'AI utilization', value: `${billing.utilizationPercent}%`, sub: `${usage.tokensEstimated.toLocaleString()} tokens` },
-        ].map((kpi) => (
-          <div key={kpi.label} className="bg-white border border-[#E4E7EB] rounded-xl p-5 space-y-2">
-            <span className="text-xs font-medium text-[#6E7785]">{kpi.label}</span>
-            <div className="font-display text-2xl font-semibold text-[#111318] tabular-nums">{kpi.value}</div>
-            <div className="text-xs text-[#6E7785]">{kpi.sub}</div>
-          </div>
-        ))}
+      <PageHeader
+        eyebrow="Portfolio telemetry"
+        title="Analytics"
+        description="Track closed deal averages, payment collection efficiency, lead pipeline conversion, and AI usage."
+        actions={
+          <Button
+            variant="secondary"
+            trailingIcon={<ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />}
+            onClick={() => onNavigate('profile')}
+          >
+            Export reports
+          </Button>
+        }
+      />
+
+      <section className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4" aria-label="Analytics summary">
+        <KpiCard
+          label="Average closed sale"
+          value={formatCompactCurrency(avgSalePrice, currency)}
+          detail={`${stats.soldProperties} closed deals`}
+        />
+        <KpiCard
+          label="Collected rate"
+          value={
+            stats.soldVolumeValue > 0
+              ? `${Math.min(100, Math.round((stats.collectedPayments / (stats.soldVolumeValue + 1)) * 100))}%`
+              : '0%'
+          }
+          detail={formatCurrency(stats.collectedPayments, currency)}
+          tone="accent"
+        />
+        <KpiCard
+          label="Lead progression"
+          value={`${conversionRate}%`}
+          detail={`${leads.length} total inquiries`}
+        />
+        <KpiCard
+          label="AI utilization"
+          value={`${billing.utilizationPercent}%`}
+          detail={`${usage.tokensEstimated.toLocaleString()} tokens`}
+        />
       </section>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -85,38 +122,62 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
           onViewPortfolio={() => onNavigate('portfolio')}
         />
 
-        <div className="bg-white border border-[#E4E7EB] rounded-xl p-6 flex flex-col justify-between">
-          <div>
-            <h3 className="text-base font-semibold text-[#111318]">Lead funnel</h3>
-            <p className="text-xs text-[#6E7785] mt-0.5">Active contacts across pipeline stages</p>
-          </div>
+        <Card padding="lg" className="flex flex-col justify-between">
+          <SectionHeader
+            title="Lead funnel"
+            description="Active contacts across pipeline stages"
+          />
           <div className="h-56 mt-4">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={leadFunnel} margin={{ top: 8, right: 4, left: -24, bottom: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#F1F3F5" vertical={false} />
-                <XAxis dataKey="stage" interval={0} tick={{ fontSize: 10, fill: '#6E7785' }} axisLine={false} tickLine={false} />
-                <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#6E7785' }} axisLine={false} tickLine={false} />
+                <XAxis
+                  dataKey="stage"
+                  interval={0}
+                  tick={{ fontSize: 10, fill: '#6E7785' }}
+                  axisLine={false}
+                  tickLine={false}
+                />
+                <YAxis
+                  allowDecimals={false}
+                  tick={{ fontSize: 11, fill: '#6E7785' }}
+                  axisLine={false}
+                  tickLine={false}
+                />
                 <Tooltip
                   cursor={{ fill: '#F8F9FA' }}
-                  contentStyle={{ borderRadius: '10px', border: '1px solid #E4E7EB', fontSize: '12px' }}
+                  contentStyle={{
+                    borderRadius: '10px',
+                    border: '1px solid #E4E7EB',
+                    fontSize: '12px',
+                  }}
                 />
-                <Bar dataKey="count" name="Contacts" fill="#1E293B" radius={[4, 4, 0, 0]} maxBarSize={36} />
+                <Bar
+                  dataKey="count"
+                  name="Contacts"
+                  fill="#111318"
+                  radius={[4, 4, 0, 0]}
+                  maxBarSize={36}
+                />
               </BarChart>
             </ResponsiveContainer>
           </div>
-          <button
-            type="button"
+          <Button
+            variant="secondary"
             onClick={() => onNavigate('leads')}
-            className="mt-4 w-full py-2 text-xs font-medium bg-[#F8F9FA] border border-[#E4E7EB] text-[#111318] rounded-lg hover:bg-[#F1F3F5] cursor-pointer"
+            className="w-full mt-4"
           >
             Open leads pipeline
-          </button>
-        </div>
+          </Button>
+        </Card>
       </div>
 
       <section className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <div className="bg-white border border-[#E4E7EB] rounded-xl p-6 space-y-4">
-          <h3 className="text-base font-semibold text-[#111318]">Portfolio value by asset type</h3>
+        <Card padding="lg" className="space-y-4">
+          <SectionHeader
+            title="Portfolio value by asset type"
+            description="Distribution across registered property categories"
+          />
           <div className="divide-y divide-[#F1F3F5] text-sm">
             {stats.typeBreakdown.map((item) => (
               <div key={item.name} className="py-3 flex items-center justify-between gap-4">
@@ -130,10 +191,13 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
               </div>
             ))}
           </div>
-        </div>
+        </Card>
 
-        <div className="bg-white border border-[#E4E7EB] rounded-xl p-6 space-y-4">
-          <h3 className="text-base font-semibold text-[#111318]">Transaction volume &amp; AI telemetry</h3>
+        <Card padding="lg" className="space-y-4">
+          <SectionHeader
+            title="Transaction volume & AI telemetry"
+            description="Completed ledger volume and monthly messaging consumption"
+          />
           <dl className="divide-y divide-[#F1F3F5] text-sm">
             <div className="py-2.5 flex justify-between">
               <dt className="text-[#4E5663]">Completed ledger transactions</dt>
@@ -143,11 +207,15 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
             </div>
             <div className="py-2.5 flex justify-between">
               <dt className="text-[#4E5663]">Internal AI messages ({usage.monthKey})</dt>
-              <dd className="font-mono font-medium text-[#111318] tabular-nums">{usage.messagesUsed}</dd>
+              <dd className="font-mono font-medium text-[#111318] tabular-nums">
+                {usage.messagesUsed}
+              </dd>
             </div>
             <div className="py-2.5 flex justify-between">
               <dt className="text-[#4E5663]">Website bot messages</dt>
-              <dd className="font-mono font-medium text-[#111318] tabular-nums">{usage.widgetMessagesUsed ?? 0}</dd>
+              <dd className="font-mono font-medium text-[#111318] tabular-nums">
+                {usage.widgetMessagesUsed ?? 0}
+              </dd>
             </div>
             <div className="py-2.5 flex justify-between">
               <dt className="text-[#4E5663]">Estimated monthly billing</dt>
@@ -156,7 +224,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
               </dd>
             </div>
           </dl>
-        </div>
+        </Card>
       </section>
     </div>
   );

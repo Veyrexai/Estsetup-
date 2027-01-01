@@ -15,19 +15,28 @@ import {
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from './firebase';
 import { getMonthKey } from './businessLogic';
-import { createDefaultOrganization, createInitialUsage } from '../data/seedData';
+import {
+  createDefaultCarePreferences,
+  createDefaultOnboardingState,
+  createDefaultOrganization,
+  createDefaultPropertyWebsite,
+  createInitialUsage,
+} from '../data/seedData';
 import type {
   AuditLog,
+  CareNotificationPreferences,
   ChatConversation,
   ChatMessage,
   FinancialTransaction,
   Lead,
   LeadDraft,
+  OnboardingProgressState,
   Organization,
   OrganizationMember,
   Property,
   PropertyDraft,
   PropertyImageItem,
+  PropertyWebsiteConfig,
   TransactionDraft,
   UsageMetric,
   VisitorConversation,
@@ -91,6 +100,71 @@ export async function loadOrCreateOrganization(
                 spamProtectionEnabled: Boolean(d.securitySettings.spamProtectionEnabled ?? true),
               }
             : undefined,
+        propertyWebsite:
+          d.propertyWebsite && typeof d.propertyWebsite === 'object'
+            ? {
+                slug: String(d.propertyWebsite.slug ?? ''),
+                headline: String(d.propertyWebsite.headline ?? ''),
+                tagline: String(d.propertyWebsite.tagline ?? ''),
+                aboutText: String(d.propertyWebsite.aboutText ?? ''),
+                logoUrl: String(d.propertyWebsite.logoUrl ?? ''),
+                brandColor: String(d.propertyWebsite.brandColor ?? '#111318'),
+                accentColor: String(d.propertyWebsite.accentColor ?? '#0F766E'),
+                contactEmail: String(d.propertyWebsite.contactEmail ?? d.contactEmail ?? ''),
+                contactPhone: String(d.propertyWebsite.contactPhone ?? d.contactPhone ?? ''),
+                officeAddress: String(d.propertyWebsite.officeAddress ?? ''),
+                customDomain: String(d.propertyWebsite.customDomain ?? ''),
+                seoTitle: String(d.propertyWebsite.seoTitle ?? ''),
+                seoDescription: String(d.propertyWebsite.seoDescription ?? ''),
+                published: Boolean(d.propertyWebsite.published ?? true),
+                featuredWidgetId: String(d.propertyWebsite.featuredWidgetId ?? ''),
+                templateId: d.propertyWebsite.templateId,
+                fontPairing: d.propertyWebsite.fontPairing,
+                businessDisplayName: d.propertyWebsite.businessDisplayName ? String(d.propertyWebsite.businessDisplayName) : undefined,
+                faviconUrl: d.propertyWebsite.faviconUrl ? String(d.propertyWebsite.faviconUrl) : undefined,
+                heroImageUrl: d.propertyWebsite.heroImageUrl ? String(d.propertyWebsite.heroImageUrl) : undefined,
+                heroCtaText: d.propertyWebsite.heroCtaText ? String(d.propertyWebsite.heroCtaText) : undefined,
+                featuredHeading: d.propertyWebsite.featuredHeading ? String(d.propertyWebsite.featuredHeading) : undefined,
+                footerText: d.propertyWebsite.footerText ? String(d.propertyWebsite.footerText) : undefined,
+                navLinks: Array.isArray(d.propertyWebsite.navLinks) ? d.propertyWebsite.navLinks : undefined,
+                sections: Array.isArray(d.propertyWebsite.sections) ? d.propertyWebsite.sections : undefined,
+                socialLinks:
+                  d.propertyWebsite.socialLinks && typeof d.propertyWebsite.socialLinks === 'object'
+                    ? d.propertyWebsite.socialLinks
+                    : undefined,
+                hasUnpublishedDraft: Boolean(d.propertyWebsite.hasUnpublishedDraft ?? false),
+                draftConfigJson: d.propertyWebsite.draftConfigJson ? String(d.propertyWebsite.draftConfigJson) : undefined,
+                updatedAt: String(d.propertyWebsite.updatedAt ?? new Date().toISOString()),
+              }
+            : createDefaultPropertyWebsite(
+                uid,
+                String(d.businessName),
+                String(d.contactEmail ?? ''),
+                String(d.contactPhone ?? '')
+              ),
+        carePreferences:
+          d.carePreferences && typeof d.carePreferences === 'object'
+            ? {
+                enableHealthMonitoring: Boolean(d.carePreferences.enableHealthMonitoring ?? true),
+                enableProactiveAlerts: Boolean(d.carePreferences.enableProactiveAlerts ?? true),
+                digestFrequency:
+                  d.carePreferences.digestFrequency === 'realtime' || d.carePreferences.digestFrequency === 'weekly'
+                    ? d.carePreferences.digestFrequency
+                    : 'daily',
+                allowSupportDiagnostics: Boolean(d.carePreferences.allowSupportDiagnostics ?? true),
+                monitoringDisclosedAt: String(d.carePreferences.monitoringDisclosedAt ?? new Date().toISOString()),
+              }
+            : createDefaultCarePreferences(),
+        onboardingState:
+          d.onboardingState && typeof d.onboardingState === 'object'
+            ? {
+                completedStepIds: Array.isArray(d.onboardingState.completedStepIds)
+                  ? d.onboardingState.completedStepIds.map(String)
+                  : [],
+                dismissedGuide: Boolean(d.onboardingState.dismissedGuide),
+                lastGuidedAt: d.onboardingState.lastGuidedAt ? String(d.onboardingState.lastGuidedAt) : undefined,
+              }
+            : createDefaultOnboardingState(),
         createdAt: toIsoString(d.createdAt),
         updatedAt: toIsoString(d.updatedAt),
       };
@@ -116,6 +190,9 @@ export async function loadOrCreateOrganization(
       notifyUsage: defaults.notifyUsage,
       ...(defaults.aiSettings ? { aiSettings: defaults.aiSettings } : {}),
       ...(defaults.securitySettings ? { securitySettings: defaults.securitySettings } : {}),
+      ...(defaults.propertyWebsite ? { propertyWebsite: defaults.propertyWebsite } : {}),
+      ...(defaults.carePreferences ? { carePreferences: defaults.carePreferences } : {}),
+      ...(defaults.onboardingState ? { onboardingState: defaults.onboardingState } : {}),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -178,6 +255,126 @@ export async function updateOrganizationSettings(
   }
 }
 
+export async function updateOrganizationWebsite(
+  uid: string,
+  cfg: PropertyWebsiteConfig
+): Promise<void> {
+  const orgPath = `organizations/${uid}`;
+  try {
+    const cleanSlug = cfg.slug
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 60);
+    await updateDoc(doc(db, 'organizations', uid), {
+      propertyWebsite: {
+        slug: cleanSlug.length >= 3 ? cleanSlug : `site-${uid.slice(0, 6).toLowerCase()}`,
+        headline: cfg.headline.trim().slice(0, 160),
+        tagline: cfg.tagline.trim().slice(0, 240),
+        aboutText: cfg.aboutText.trim().slice(0, 2000),
+        logoUrl: cfg.logoUrl.slice(0, 220000),
+        brandColor: /^#[0-9a-fA-F]{6}$/.test(cfg.brandColor) ? cfg.brandColor : '#111318',
+        accentColor: /^#[0-9a-fA-F]{6}$/.test(cfg.accentColor) ? cfg.accentColor : '#0F766E',
+        contactEmail: cfg.contactEmail.trim().slice(0, 160),
+        contactPhone: cfg.contactPhone.trim().slice(0, 40),
+        officeAddress: cfg.officeAddress.trim().slice(0, 240),
+        customDomain: cfg.customDomain.trim().toLowerCase().slice(0, 160),
+        seoTitle: cfg.seoTitle.trim().slice(0, 120),
+        seoDescription: cfg.seoDescription.trim().slice(0, 320),
+        published: Boolean(cfg.published),
+        featuredWidgetId: cfg.featuredWidgetId.trim().slice(0, 64),
+        ...(cfg.templateId ? { templateId: cfg.templateId } : {}),
+        ...(cfg.fontPairing ? { fontPairing: cfg.fontPairing } : {}),
+        ...(cfg.businessDisplayName !== undefined
+          ? { businessDisplayName: cfg.businessDisplayName.trim().slice(0, 120) }
+          : {}),
+        ...(cfg.faviconUrl !== undefined ? { faviconUrl: cfg.faviconUrl.slice(0, 90000) } : {}),
+        ...(cfg.heroImageUrl !== undefined ? { heroImageUrl: cfg.heroImageUrl.slice(0, 350000) } : {}),
+        ...(cfg.heroCtaText !== undefined ? { heroCtaText: cfg.heroCtaText.trim().slice(0, 60) } : {}),
+        ...(cfg.featuredHeading !== undefined ? { featuredHeading: cfg.featuredHeading.trim().slice(0, 100) } : {}),
+        ...(cfg.footerText !== undefined ? { footerText: cfg.footerText.trim().slice(0, 240) } : {}),
+        ...(Array.isArray(cfg.navLinks)
+          ? {
+              navLinks: cfg.navLinks.slice(0, 8).map((l) => ({
+                id: String(l.id).slice(0, 40),
+                label: String(l.label).trim().slice(0, 40),
+                target: String(l.target).trim().slice(0, 80),
+                visible: Boolean(l.visible),
+              })),
+            }
+          : {}),
+        ...(Array.isArray(cfg.sections)
+          ? {
+              sections: cfg.sections.slice(0, 10).map((s) => ({
+                id: String(s.id).slice(0, 40),
+                type: s.type,
+                label: String(s.label).trim().slice(0, 60),
+                visible: Boolean(s.visible),
+              })),
+            }
+          : {}),
+        ...(cfg.socialLinks
+          ? {
+              socialLinks: {
+                instagram: String(cfg.socialLinks.instagram ?? '').trim().slice(0, 200),
+                facebook: String(cfg.socialLinks.facebook ?? '').trim().slice(0, 200),
+                linkedin: String(cfg.socialLinks.linkedin ?? '').trim().slice(0, 200),
+                youtube: String(cfg.socialLinks.youtube ?? '').trim().slice(0, 200),
+                twitter: String(cfg.socialLinks.twitter ?? '').trim().slice(0, 200),
+                whatsapp: String(cfg.socialLinks.whatsapp ?? '').trim().slice(0, 200),
+              },
+            }
+          : {}),
+        ...(cfg.hasUnpublishedDraft !== undefined
+          ? { hasUnpublishedDraft: Boolean(cfg.hasUnpublishedDraft) }
+          : {}),
+        ...(cfg.draftConfigJson !== undefined
+          ? { draftConfigJson: cfg.draftConfigJson.slice(0, 450000) }
+          : {}),
+        updatedAt: new Date().toISOString().slice(0, 64),
+      },
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, orgPath);
+  }
+}
+
+export async function updateOrganizationCareState(
+  uid: string,
+  patch: {
+    carePreferences?: CareNotificationPreferences;
+    onboardingState?: OnboardingProgressState;
+  }
+): Promise<void> {
+  const orgPath = `organizations/${uid}`;
+  try {
+    const clean: Record<string, unknown> = { updatedAt: serverTimestamp() };
+    if (patch.carePreferences) {
+      clean.carePreferences = {
+        enableHealthMonitoring: Boolean(patch.carePreferences.enableHealthMonitoring),
+        enableProactiveAlerts: Boolean(patch.carePreferences.enableProactiveAlerts),
+        digestFrequency: patch.carePreferences.digestFrequency,
+        allowSupportDiagnostics: Boolean(patch.carePreferences.allowSupportDiagnostics),
+        monitoringDisclosedAt: patch.carePreferences.monitoringDisclosedAt.slice(0, 64),
+      };
+    }
+    if (patch.onboardingState) {
+      clean.onboardingState = {
+        completedStepIds: patch.onboardingState.completedStepIds.slice(0, 20).map((s) => s.slice(0, 64)),
+        dismissedGuide: Boolean(patch.onboardingState.dismissedGuide),
+        ...(patch.onboardingState.lastGuidedAt
+          ? { lastGuidedAt: patch.onboardingState.lastGuidedAt.slice(0, 64) }
+          : {}),
+      };
+    }
+    await updateDoc(doc(db, 'organizations', uid), clean);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, orgPath);
+  }
+}
+
 export async function fetchProperties(uid: string): Promise<Property[]> {
   const path = `organizations/${uid}/properties`;
   try {
@@ -209,6 +406,14 @@ export async function fetchProperties(uid: string): Promise<Property[]> {
         sellerEmail: String(data.sellerEmail ?? ''),
         sellerPhone: String(data.sellerPhone ?? ''),
         description: String(data.description ?? ''),
+        bedrooms: typeof data.bedrooms === 'number' ? data.bedrooms : undefined,
+        bathrooms: typeof data.bathrooms === 'number' ? data.bathrooms : undefined,
+        landSize: data.landSize ? String(data.landSize) : undefined,
+        floorArea: data.floorArea ? String(data.floorArea) : undefined,
+        amenities: Array.isArray(data.amenities) ? data.amenities.map(String) : undefined,
+        features: Array.isArray(data.features) ? data.features.map(String) : undefined,
+        featured: typeof data.featured === 'boolean' ? data.featured : false,
+        published: typeof data.published === 'boolean' ? data.published : true,
         imageUrl: String(data.imageUrl ?? ''),
         imageCount: typeof data.imageCount === 'number' ? data.imageCount : (data.imageUrl ? 1 : 0),
         soldMonth: String(data.soldMonth ?? ''),
@@ -243,6 +448,22 @@ export async function saveNewProperty(uid: string, draft: PropertyDraft, customI
       sellerEmail: (draft.sellerEmail ?? '').slice(0, 160),
       sellerPhone: (draft.sellerPhone ?? '').slice(0, 40),
       description: draft.description.slice(0, 1500),
+      ...(typeof draft.bedrooms === 'number' && Number.isFinite(draft.bedrooms)
+        ? { bedrooms: Math.min(500, Math.max(0, Number(draft.bedrooms))) }
+        : {}),
+      ...(typeof draft.bathrooms === 'number' && Number.isFinite(draft.bathrooms)
+        ? { bathrooms: Math.min(500, Math.max(0, Number(draft.bathrooms))) }
+        : {}),
+      ...(draft.landSize !== undefined ? { landSize: draft.landSize.trim().slice(0, 60) } : {}),
+      ...(draft.floorArea !== undefined ? { floorArea: draft.floorArea.trim().slice(0, 60) } : {}),
+      ...(Array.isArray(draft.amenities)
+        ? { amenities: draft.amenities.slice(0, 25).map((a) => a.trim().slice(0, 60)).filter(Boolean) }
+        : {}),
+      ...(Array.isArray(draft.features)
+        ? { features: draft.features.slice(0, 25).map((f) => f.trim().slice(0, 80)).filter(Boolean) }
+        : {}),
+      ...(typeof draft.featured === 'boolean' ? { featured: draft.featured } : {}),
+      ...(typeof draft.published === 'boolean' ? { published: draft.published } : {}),
       imageUrl: draft.imageUrl.slice(0, 350000),
       imageCount: Math.min(10, Math.max(0, Number(draft.imageCount ?? (draft.imageUrl ? 1 : 0)))),
       soldMonth: draft.soldMonth.slice(0, 7),
@@ -280,6 +501,22 @@ export async function patchProperty(
     if (patch.sellerEmail !== undefined) clean.sellerEmail = patch.sellerEmail.slice(0, 160);
     if (patch.sellerPhone !== undefined) clean.sellerPhone = patch.sellerPhone.slice(0, 40);
     if (patch.description !== undefined) clean.description = patch.description.slice(0, 1500);
+    if (typeof patch.bedrooms === 'number' && Number.isFinite(patch.bedrooms)) {
+      clean.bedrooms = Math.min(500, Math.max(0, Number(patch.bedrooms)));
+    }
+    if (typeof patch.bathrooms === 'number' && Number.isFinite(patch.bathrooms)) {
+      clean.bathrooms = Math.min(500, Math.max(0, Number(patch.bathrooms)));
+    }
+    if (patch.landSize !== undefined) clean.landSize = patch.landSize.trim().slice(0, 60);
+    if (patch.floorArea !== undefined) clean.floorArea = patch.floorArea.trim().slice(0, 60);
+    if (Array.isArray(patch.amenities)) {
+      clean.amenities = patch.amenities.slice(0, 25).map((a) => a.trim().slice(0, 60)).filter(Boolean);
+    }
+    if (Array.isArray(patch.features)) {
+      clean.features = patch.features.slice(0, 25).map((f) => f.trim().slice(0, 80)).filter(Boolean);
+    }
+    if (typeof patch.featured === 'boolean') clean.featured = patch.featured;
+    if (typeof patch.published === 'boolean') clean.published = patch.published;
     if (patch.imageUrl !== undefined) clean.imageUrl = patch.imageUrl.slice(0, 350000);
     if (patch.imageCount !== undefined) clean.imageCount = Math.min(10, Math.max(0, Number(patch.imageCount)));
     if (patch.soldMonth !== undefined) clean.soldMonth = patch.soldMonth.slice(0, 7);

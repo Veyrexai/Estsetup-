@@ -7,27 +7,57 @@ import { getAuth } from 'firebase-admin/auth';
 import firebaseConfig from './firebase-applet-config.json' with { type: 'json' };
 import {
   fetchGroqAvailableModels,
+  generateInboxAiSuggestion,
   getProviderConfig,
   getProviderHealthSnapshot,
   resolveGroqModelCandidates,
   runAiWithFallback,
+  runBusinessCareCoachWithFallback,
   runPublicWidgetAiWithFallback,
 } from './server/aiProvider.ts';
+import {
+  appendOwnerReply,
+  appendVisitorReply,
+  createOrAppendInquiryThread,
+  getChannelAvailability,
+  getInboxThreadForOrg,
+  getVisitorThreadByToken,
+  listInboxThreadsForOrg,
+  updateInboxThreadMeta,
+} from './server/inboxStore.ts';
+import {
+  createConsultationBooking,
+  createCustomerSupportCase,
+  getConsultationSlots,
+  getCustomerSuccessOverview,
+  listConsultationsForOrg,
+  listErrorEventsForOrg,
+  listSupportCasesForOrg,
+  recordAppErrorEvent,
+  syncTenantHealthSnapshot,
+  updateConsultationBooking,
+  updateSupportCaseByAdmin,
+} from './server/businessCareStore.ts';
 import {
   buildPublicWidgetLocalReply,
   checkIdempotency,
   checkWidgetQuota,
   deleteWidgetRecord,
+  DEMO_SITE_SLUGS,
   DEMO_WIDGET_IDS,
   evaluateDomainAccess,
   getSecurityLogs,
+  getSiteByHost,
+  getSiteSnapshot,
   getWidgetConversations,
   getWidgetLeads,
   getWidgetOwner,
   getWidgetRecord,
   getWidgetSnapshot,
   normalizeDomain,
+  normalizeSiteSlug,
   recordVisitorChatTurn,
+  registerSiteSnapshot,
   registerWidgetSnapshot,
   saveIdempotency,
   submitWidgetLead,
@@ -35,7 +65,7 @@ import {
   verifyWidgetInstallation,
 } from './server/widgetRegistry.ts';
 import { appendSecurityEvent } from './server/persistentStore.ts';
-import type { FinancialTransaction, Lead, Property, PublicWidgetSnapshot } from './src/types/domain.ts';
+import type { FinancialTransaction, Lead, Property, PublicSiteSnapshot, PublicWidgetSnapshot } from './src/types/domain.ts';
 
 dotenv.config();
 
@@ -188,6 +218,8 @@ const PropertySchema = z.object({
   sellerEmail: z.string().max(160).optional(),
   sellerPhone: z.string().max(40).optional(),
   description: z.string().max(1500),
+  bedrooms: z.number().nonnegative().max(500).optional(),
+  bathrooms: z.number().nonnegative().max(500).optional(),
   imageUrl: z.string().max(350_000),
   imageCount: z.number().int().nonnegative().max(10).optional(),
   soldMonth: z.string().max(7),
@@ -282,11 +314,99 @@ const WidgetRegisterSchema = z.object({
         ]),
         price: z.number().nonnegative().finite(),
         status: z.enum(['Available', 'Reserved', 'Sold']),
+        bedrooms: z.number().nonnegative().max(500).optional(),
+        bathrooms: z.number().nonnegative().max(500).optional(),
         description: z.string().max(600),
         imageUrl: z.string().max(350_000),
       })
     )
     .max(60)
+    .default([]),
+});
+
+const SiteRegisterSchema = z.object({
+  slug: z.string().regex(/^[a-z0-9-]{3,60}$/),
+  businessName: z.string().trim().min(1).max(120),
+  headline: z.string().max(160).default('Curated Homes & Private Residences'),
+  tagline: z.string().max(240).default(''),
+  aboutText: z.string().max(2000).default(''),
+  logoUrl: z.string().max(220_000).default(''),
+  brandColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).default('#111318'),
+  accentColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).default('#0F766E'),
+  contactEmail: z.string().max(160).default(''),
+  contactPhone: z.string().max(40).default(''),
+  officeAddress: z.string().max(240).default(''),
+  customDomain: z.string().max(160).default(''),
+  seoTitle: z.string().max(120).default(''),
+  seoDescription: z.string().max(320).default(''),
+  published: z.boolean().default(true),
+  featuredWidgetId: z.string().max(64).default(''),
+  currency: z.enum(['USD', 'EUR', 'GBP', 'AED', 'CAD']).default('USD'),
+  templateId: z.enum(['luxury', 'modern', 'minimal', 'corporate', 'agent']).optional(),
+  fontPairing: z.enum(['editorial', 'modern', 'geometric', 'classic']).optional(),
+  faviconUrl: z.string().max(90_000).optional(),
+  heroImageUrl: z.string().max(350_000).optional(),
+  heroCtaText: z.string().max(60).optional(),
+  featuredHeading: z.string().max(100).optional(),
+  footerText: z.string().max(240).optional(),
+  navLinks: z
+    .array(
+      z.object({
+        id: z.string().max(40),
+        label: z.string().max(40),
+        target: z.string().max(80),
+        visible: z.boolean(),
+      })
+    )
+    .max(8)
+    .optional(),
+  sections: z
+    .array(
+      z.object({
+        id: z.string().max(40),
+        type: z.enum(['hero', 'featured', 'listings', 'about', 'contact', 'footer']),
+        label: z.string().max(60),
+        visible: z.boolean(),
+      })
+    )
+    .max(10)
+    .optional(),
+  socialLinks: z
+    .object({
+      instagram: z.string().max(200).optional(),
+      facebook: z.string().max(200).optional(),
+      linkedin: z.string().max(200).optional(),
+      youtube: z.string().max(200).optional(),
+      twitter: z.string().max(200).optional(),
+      whatsapp: z.string().max(200).optional(),
+    })
+    .optional(),
+  publicListings: z
+    .array(
+      z.object({
+        id: z.string().max(128),
+        code: z.string().max(32),
+        name: z.string().max(120),
+        address: z.string().max(240),
+        propertyType: z.enum([
+          'House', 'Villa', 'Apartment', 'Duplex', 'Penthouse', 'Commercial', 'Land', 'Hotel Room',
+        ]),
+        price: z.number().nonnegative().finite(),
+        status: z.enum(['Available', 'Reserved', 'Sold']),
+        bedrooms: z.number().nonnegative().max(500).optional(),
+        bathrooms: z.number().nonnegative().max(500).optional(),
+        landSize: z.string().max(60).optional(),
+        floorArea: z.string().max(60).optional(),
+        amenities: z.array(z.string().max(60)).max(25).optional(),
+        features: z.array(z.string().max(80)).max(25).optional(),
+        featured: z.boolean().optional(),
+        published: z.boolean().optional(),
+        description: z.string().max(600),
+        imageUrl: z.string().max(350_000),
+        galleryUrls: z.array(z.string().max(350_000)).max(10).optional(),
+      })
+    )
+    .max(80)
     .default([]),
 });
 
@@ -775,7 +895,28 @@ app.post('/api/widget/:widgetId/lead', (req, res) => {
     return;
   }
 
-  res.status(201).json({ ok: true, leadId: result.lead.id, lead: result.lead });
+  const inboxResult = createOrAppendInquiryThread({
+    orgId: result.lead.orgId || 'demo-tenant',
+    siteSlug: '',
+    widgetId,
+    customerName: result.lead.name,
+    customerEmail: result.lead.email,
+    customerPhone: result.lead.phone,
+    propertyId: result.lead.propertyId,
+    propertyName: result.lead.propertyName,
+    preferredDate: result.lead.preferredDate,
+    inquirySource: 'Website Chatbot',
+    message: result.lead.message,
+    sessionId: parsed.data.sessionId,
+  });
+
+  res.status(201).json({
+    ok: true,
+    leadId: result.lead.id,
+    lead: result.lead,
+    threadId: inboxResult.thread.id,
+    visitorToken: inboxResult.visitorToken,
+  });
 });
 
 app.get('/api/widget/:widgetId/leads', async (req, res) => {
@@ -920,6 +1061,322 @@ app.get('/api/security/logs', async (req, res) => {
     .filter((id) => DEMO_WIDGET_IDS.has(id) || getWidgetOwner(id) === verified?.uid);
 
   res.json({ logs: getSecurityLogs(requestedIds) });
+});
+
+// ---- PUBLIC PROPERTY WEBSITE ENDPOINTS (Multi-tenant /site/:slug & custom domains) ----
+app.post('/api/site/register', async (req, res) => {
+  try {
+    const rateKey = req.ip || 'anonymous';
+    if (!checkRateLimit(`sitereg:${rateKey}`, 40)) {
+      res.status(429).json({ error: 'Too many website sync requests.' });
+      return;
+    }
+
+    let ownerUid: string | null = null;
+    if (req.headers.authorization?.startsWith('Bearer ')) {
+      try {
+        const verified = await verifyBearerToken(req);
+        ownerUid = verified?.uid ?? null;
+      } catch {
+        res.status(401).json({ error: 'Invalid authentication token.' });
+        return;
+      }
+    }
+
+    const parsed = SiteRegisterSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid property website settings.', details: parsed.error.issues.slice(0, 3) });
+      return;
+    }
+
+    const cleanSlug = normalizeSiteSlug(parsed.data.slug);
+    if (!ownerUid && !DEMO_SITE_SLUGS.has(cleanSlug)) {
+      res.status(401).json({ error: 'Authentication required to publish a client property website.' });
+      return;
+    }
+
+    const result = registerSiteSnapshot(
+      {
+        ...parsed.data,
+        slug: cleanSlug,
+        updatedAt: new Date().toISOString(),
+      } as PublicSiteSnapshot,
+      ownerUid
+    );
+
+    if (!result.ok) {
+      res.status(403).json({ error: result.error || 'Forbidden.' });
+      return;
+    }
+
+    res.json({ ok: true, slug: result.slug });
+  } catch (err) {
+    console.error('Site register error:', err);
+    res.status(500).json({ error: 'Could not publish property website.' });
+  }
+});
+
+app.get('/api/site-by-host', (req, res) => {
+  const queryHost = String(req.query.host || '');
+  const headerHost = (req.headers['x-forwarded-host'] || req.headers.host || '').toString().split(',')[0].trim();
+  const targetHost = queryHost || headerHost;
+  const site = getSiteByHost(targetHost);
+  if (!site) {
+    res.status(404).json({ error: 'No published property website mapped to this host.' });
+    return;
+  }
+  res.json({ site });
+});
+
+app.get('/api/site/:slug', (req, res) => {
+  const slug = normalizeSiteSlug(req.params.slug || '');
+  if (slug.length < 3) {
+    res.status(400).json({ error: 'Invalid website slug.' });
+    return;
+  }
+  const site = getSiteSnapshot(slug);
+  if (!site) {
+    res.status(404).json({ error: 'Property website not found or currently unpublished.' });
+    return;
+  }
+  res.json({ site });
+});
+
+app.post('/api/site/:slug/lead', (req, res) => {
+  const slug = normalizeSiteSlug(req.params.slug || '');
+  if (slug.length < 3) {
+    res.status(400).json({ error: 'Invalid website slug.' });
+    return;
+  }
+  if (!checkRateLimit(`sitelead:${slug}:${req.ip || 'anon'}`, 12)) {
+    res.status(429).json({ error: 'Too many inquiries submitted. Please try again later.' });
+    return;
+  }
+
+  const site = getSiteSnapshot(slug);
+  if (!site) {
+    res.status(404).json({ error: 'Property website not found or unavailable.' });
+    return;
+  }
+
+  const parsed = WidgetLeadSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Please provide a valid name and email address.' });
+    return;
+  }
+
+  const targetWidgetId = site.featuredWidgetId || 'est_mercer_demo01';
+  const { originHeader } = getRequestOriginAndHost(req);
+  const result = submitWidgetLead({
+    widgetId: targetWidgetId,
+    name: parsed.data.name,
+    email: parsed.data.email,
+    phone: parsed.data.phone,
+    propertyId: parsed.data.propertyId,
+    propertyName: parsed.data.propertyName,
+    preferredDate: parsed.data.preferredDate,
+    message: parsed.data.message,
+    origin: normalizeDomain(originHeader) || `${slug}.estsetup.com`,
+    honeypot: parsed.data.website,
+    sessionId: parsed.data.sessionId,
+  });
+
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error, code: result.code });
+    return;
+  }
+
+  const inboxResult = createOrAppendInquiryThread({
+    orgId: result.lead.orgId || 'demo-tenant',
+    siteSlug: slug,
+    widgetId: targetWidgetId,
+    customerName: result.lead.name,
+    customerEmail: result.lead.email,
+    customerPhone: result.lead.phone,
+    propertyId: result.lead.propertyId,
+    propertyName: result.lead.propertyName,
+    preferredDate: result.lead.preferredDate,
+    inquirySource: 'Property Website',
+    message: result.lead.message,
+    sessionId: parsed.data.sessionId,
+  });
+
+  res.status(201).json({
+    ok: true,
+    leadId: result.lead.id,
+    lead: result.lead,
+    threadId: inboxResult.thread.id,
+    visitorToken: inboxResult.visitorToken,
+  });
+});
+
+// ---- PUBLIC VISITOR TWO-WAY MESSAGING ENDPOINTS (token-scoped, strips internal notes) ----
+app.get('/api/site/:slug/messages/:threadId', (req, res) => {
+  const slug = normalizeSiteSlug(req.params.slug || '');
+  const threadId = String(req.params.threadId || '').trim();
+  const token = String(req.headers['x-visitor-token'] || req.query.token || '').trim();
+  if (!slug || !threadId || !token) {
+    res.status(401).json({ error: 'Conversation access token is required.' });
+    return;
+  }
+  const view = getVisitorThreadByToken(slug, threadId, token);
+  if (!view) {
+    res.status(404).json({ error: 'Conversation not found or invalid access token.' });
+    return;
+  }
+  res.json({ ok: true, thread: view });
+});
+
+app.post('/api/site/:slug/messages/:threadId/reply', (req, res) => {
+  const slug = normalizeSiteSlug(req.params.slug || '');
+  const threadId = String(req.params.threadId || '').trim();
+  const token = String(req.headers['x-visitor-token'] || req.body?.visitorToken || '').trim();
+  if (!slug || !threadId || !token) {
+    res.status(401).json({ error: 'Conversation access token is required.' });
+    return;
+  }
+  if (!checkRateLimit(`vreply:${threadId}`, 20)) {
+    res.status(429).json({ error: 'Please wait a moment before sending another message.' });
+    return;
+  }
+  const body = String(req.body?.body || '').trim();
+  if (!body || body.length > 2000) {
+    res.status(400).json({ error: 'Please enter a message up to 2,000 characters.' });
+    return;
+  }
+  const result = appendVisitorReply({ siteSlug: slug, threadId, visitorToken: token, body });
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+  res.json({ ok: true, thread: result.thread });
+});
+
+// ---- OWNER UNIFIED CUSTOMER INBOX ENDPOINTS (strict tenant-scoped auth) ----
+const InboxReplySchema = z.object({
+  orgId: z.string().max(128).optional(),
+  body: z.string().trim().min(1).max(2000),
+  channel: z.enum(['website', 'email', 'whatsapp']).default('website'),
+  senderName: z.string().max(80).optional(),
+  aiAssisted: z.boolean().optional(),
+  approvedByOwner: z.boolean().optional(),
+});
+
+const InboxPatchSchema = z.object({
+  orgId: z.string().max(128).optional(),
+  status: z.enum(['open', 'pending', 'replied', 'closed']).optional(),
+  leadStatus: z.enum(['NEW', 'CONTACTED', 'FOLLOW_UP', 'QUALIFIED', 'CLOSED', 'LOST']).optional(),
+  assignedTo: z.string().max(80).optional(),
+  followUpAt: z.string().max(40).optional(),
+  markRead: z.boolean().optional(),
+  internalNote: z.string().max(1000).optional(),
+  authorName: z.string().max(80).optional(),
+});
+
+app.get('/api/inbox', async (req, res) => {
+  const ctx = await resolveTenantContext(req, String(req.query.orgId || ''));
+  if (!ctx.ok) {
+    res.status(ctx.status).json({ error: ctx.error });
+    return;
+  }
+  res.json({
+    ok: true,
+    threads: listInboxThreadsForOrg(ctx.orgId),
+    channels: getChannelAvailability(),
+  });
+});
+
+app.post('/api/inbox/:threadId/reply', async (req, res) => {
+  const parsed = InboxReplySchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Please enter a valid reply message.' });
+    return;
+  }
+  const ctx = await resolveTenantContext(req, parsed.data.orgId);
+  if (!ctx.ok) {
+    res.status(ctx.status).json({ error: ctx.error });
+    return;
+  }
+  const result = appendOwnerReply({
+    orgId: ctx.orgId,
+    threadId: req.params.threadId,
+    body: parsed.data.body,
+    channel: parsed.data.channel,
+    senderName: parsed.data.senderName || 'Property Advisor',
+    aiAssisted: parsed.data.aiAssisted,
+    approvedByOwner: parsed.data.approvedByOwner !== false,
+  });
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error, code: result.code });
+    return;
+  }
+  res.json({ ok: true, thread: result.thread, message: result.message });
+});
+
+app.patch('/api/inbox/:threadId', async (req, res) => {
+  const parsed = InboxPatchSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid conversation update payload.' });
+    return;
+  }
+  const ctx = await resolveTenantContext(req, parsed.data.orgId);
+  if (!ctx.ok) {
+    res.status(ctx.status).json({ error: ctx.error });
+    return;
+  }
+  const result = updateInboxThreadMeta({
+    orgId: ctx.orgId,
+    threadId: req.params.threadId,
+    status: parsed.data.status,
+    leadStatus: parsed.data.leadStatus,
+    assignedTo: parsed.data.assignedTo,
+    followUpAt: parsed.data.followUpAt,
+    markRead: parsed.data.markRead,
+    newInternalNote: parsed.data.internalNote?.trim()
+      ? { authorName: parsed.data.authorName || 'Team Member', body: parsed.data.internalNote }
+      : undefined,
+  });
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+  res.json({ ok: true, thread: result.thread });
+});
+
+app.post('/api/inbox/:threadId/ai-suggest', async (req, res) => {
+  const ctx = await resolveTenantContext(req, String(req.body?.orgId || ''));
+  if (!ctx.ok) {
+    res.status(ctx.status).json({ error: ctx.error });
+    return;
+  }
+  const thread = getInboxThreadForOrg(ctx.orgId, req.params.threadId);
+  if (!thread) {
+    res.status(404).json({ error: 'Conversation not found in your workspace.' });
+    return;
+  }
+
+  // Strictly pull approved public listings from the tenant's published site/widget
+  const siteSnap = thread.siteSlug ? getSiteSnapshot(thread.siteSlug) : null;
+  const widgetSnap = thread.widgetId ? getWidgetSnapshot(thread.widgetId) : null;
+  const approvedListings =
+    siteSnap?.publicListings ?? widgetSnap?.publicListings ?? [];
+
+  const suggestion = await generateInboxAiSuggestion({
+    businessName: siteSnap?.businessName || widgetSnap?.businessName || 'Your Real Estate Agency',
+    currency: siteSnap?.currency || widgetSnap?.currency || 'USD',
+    customerName: thread.customerName,
+    propertyName: thread.propertyName,
+    preferredDate: thread.preferredDate,
+    leadStatus: thread.leadStatus,
+    messages: thread.messages.map((m) => ({
+      senderRole: m.senderRole,
+      senderName: m.senderName,
+      body: m.body,
+    })),
+    approvedPublicListings: approvedListings,
+  });
+
+  res.json({ ok: true, suggestion });
 });
 
 // ---- EMBEDDABLE LOADER SCRIPT (widget.estsetup.com/embed.js) ----
@@ -1095,6 +1552,462 @@ app.post('/api/admin/pricing', async (req, res) => {
 
   platformPricing = parsed.data;
   res.json({ ok: true, pricing: platformPricing });
+});
+
+// ---- BUSINESS CARE AI, CONSULTATIONS, TELEMETRY & CUSTOMER SUCCESS ----
+
+async function resolveTenantContext(
+  req: express.Request,
+  requestedOrgId?: string
+): Promise<
+  | { ok: true; orgId: string; uid: string | null; email: string; isAdmin: boolean }
+  | { ok: false; status: number; error: string }
+> {
+  if (req.headers.authorization?.startsWith('Bearer ')) {
+    try {
+      const verified = await verifyBearerToken(req);
+      if (!verified) {
+        return { ok: false, status: 401, error: 'Invalid authentication token.' };
+      }
+      const isAdmin = Boolean(verified.emailVerified && PLATFORM_ADMIN_EMAILS.has(verified.email));
+      const cleanReq = (requestedOrgId || '').trim();
+      if (cleanReq && cleanReq !== verified.uid && !isAdmin) {
+        appendSecurityEvent({
+          type: 'auth_rejected',
+          detail: `Cross-tenant access rejected for ${verified.uid} targeting ${cleanReq}.`,
+        });
+        return { ok: false, status: 403, error: 'Forbidden: cross-tenant organization access denied.' };
+      }
+      return {
+        ok: true,
+        orgId: cleanReq || verified.uid,
+        uid: verified.uid,
+        email: verified.email,
+        isAdmin,
+      };
+    } catch {
+      return { ok: false, status: 401, error: 'Invalid authentication token.' };
+    }
+  }
+
+  const cleanReq = (requestedOrgId || 'demo-tenant').trim();
+  if (cleanReq !== 'demo-tenant') {
+    return { ok: false, status: 401, error: 'Authentication required for organization records.' };
+  }
+  return { ok: true, orgId: 'demo-tenant', uid: null, email: '', isAdmin: false };
+}
+
+const ConsultationCreateSchema = z.object({
+  orgId: z.string().max(128).optional(),
+  businessName: z.string().trim().min(1).max(120),
+  requesterName: z.string().trim().min(1).max(120),
+  requesterEmail: z.string().trim().email().max(160),
+  requesterPhone: z.string().max(40).default(''),
+  category: z.enum([
+    'Onboarding & First Setup',
+    'Property Portfolio & Pricing',
+    'Branded Website & Domain',
+    'Lead Follow-Up & Conversion',
+    'Sales & Financial Tracking',
+    'Technical Support',
+  ]),
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  timeSlot: z.string().min(3).max(16),
+  timezone: z.string().max(64).default('UTC'),
+  notes: z.string().max(1200).default(''),
+});
+
+const ConsultationPatchSchema = z.object({
+  orgId: z.string().max(128).optional(),
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  timeSlot: z.string().min(3).max(16).optional(),
+  timezone: z.string().max(64).optional(),
+  notes: z.string().max(1200).optional(),
+  status: z.enum(['requested', 'confirmed', 'rescheduled', 'completed', 'cancelled']).optional(),
+});
+
+const SupportCaseCreateSchema = z.object({
+  orgId: z.string().max(128).optional(),
+  businessName: z.string().trim().min(1).max(120),
+  contactEmail: z.string().max(160).default(''),
+  category: z.enum([
+    'Repeated Technical Failures',
+    'Incomplete Onboarding',
+    'Operational Issue',
+    'Customer Assistance Request',
+    'Unresolved Portfolio Alert',
+  ]),
+  severity: z.enum(['critical', 'high', 'medium', 'low']).default('medium'),
+  title: z.string().trim().min(2).max(180),
+  supportingEvidence: z.array(z.string().max(240)).max(15).default([]),
+  recommendedNextAction: z.string().max(500).default('Review case details and respond to customer.'),
+  linkedIssueId: z.string().max(128).optional(),
+});
+
+const BusinessCareGuideSchema = z.object({
+  question: z.string().trim().min(1).max(1000),
+  currentRoute: z.string().max(40).default('home'),
+  businessName: z.string().max(120).default('Your Business'),
+  overallStatus: z.enum(['Strong', 'Needs Attention', 'Critical']).default('Needs Attention'),
+  onboardingCompletionPercent: z.number().min(0).max(100).default(0),
+  openIssues: z
+    .array(
+      z.object({
+        title: z.string().max(180),
+        severity: z.string().max(20),
+        recommendedAction: z.string().max(500),
+        targetRoute: z.string().max(40),
+        evidenceCount: z.number().int().nonnegative(),
+      })
+    )
+    .max(12)
+    .default([]),
+  nextMilestone: z
+    .object({
+      title: z.string().max(140),
+      plainSummary: z.string().max(260),
+      targetRoute: z.string().max(40),
+      actionLabel: z.string().max(60),
+    })
+    .nullable()
+    .optional(),
+  history: z
+    .array(z.object({ role: z.enum(['user', 'assistant']), content: z.string().max(1000) }))
+    .max(8)
+    .default([]),
+});
+
+const HealthSyncSchema = z.object({
+  orgId: z.string().max(128).optional(),
+  businessName: z.string().max(120),
+  ownerName: z.string().max(100),
+  contactEmail: z.string().max(160),
+  overallStatus: z.enum(['Strong', 'Needs Attention', 'Critical']),
+  onboardingCompletionPercent: z.number().min(0).max(100),
+  openIssuesCount: z.number().int().nonnegative().max(100),
+  criticalCount: z.number().int().nonnegative().max(100),
+  highCount: z.number().int().nonnegative().max(100),
+  unfollowedLeadsCount: z.number().int().nonnegative().max(500),
+  errorCount7d: z.number().int().nonnegative().max(500),
+  allowSupportDiagnostics: z.boolean(),
+  monitoringDisclosedAt: z.string().max(64),
+  topSignals: z
+    .array(
+      z.object({
+        ruleKey: z.string().max(80),
+        severity: z.enum(['critical', 'high', 'medium', 'low']),
+        title: z.string().max(180),
+        category: z.string().max(64),
+        evidenceCount: z.number().int().nonnegative(),
+        recommendedAction: z.string().max(400),
+      })
+    )
+    .max(8)
+    .default([]),
+});
+
+const TelemetryErrorSchema = z.object({
+  orgId: z.string().max(128).optional(),
+  surface: z.string().trim().min(1).max(80),
+  errorCode: z.string().trim().min(1).max(64),
+  message: z.string().trim().min(1).max(300),
+  businessName: z.string().max(120).optional(),
+  contactEmail: z.string().max(160).optional(),
+});
+
+const AdminSupportCasePatchSchema = z.object({
+  status: z.enum(['open', 'in_review', 'waiting_customer', 'resolved']).optional(),
+  assignedRep: z.string().max(100).optional(),
+  humanVerified: z.boolean().optional(),
+  recommendedNextAction: z.string().max(500).optional(),
+  note: z.string().max(400).optional(),
+});
+
+const AdminConsultationPatchSchema = z.object({
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  timeSlot: z.string().min(3).max(16).optional(),
+  status: z.enum(['requested', 'confirmed', 'rescheduled', 'completed', 'cancelled']).optional(),
+  assignedSpecialist: z.string().max(100).optional(),
+  videoMeetingUrl: z.string().max(300).optional(),
+});
+
+app.get('/api/consultations/slots', (req, res) => {
+  const date = String(req.query.date || '').trim();
+  const tz = String(req.query.tz || 'UTC').trim().slice(0, 64);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    res.status(400).json({ error: 'Provide a valid date in YYYY-MM-DD format.' });
+    return;
+  }
+  res.json({ date, timezone: tz, slots: getConsultationSlots(date, tz) });
+});
+
+app.get('/api/consultations', async (req, res) => {
+  const ctx = await resolveTenantContext(req, String(req.query.orgId || ''));
+  if (!ctx.ok) {
+    res.status(ctx.status).json({ error: ctx.error });
+    return;
+  }
+  res.json({ consultations: listConsultationsForOrg(ctx.orgId) });
+});
+
+app.post('/api/consultations', async (req, res) => {
+  const parsed = ConsultationCreateSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Please complete all required booking fields.', details: parsed.error.issues.slice(0, 3) });
+    return;
+  }
+  const ctx = await resolveTenantContext(req, parsed.data.orgId);
+  if (!ctx.ok) {
+    res.status(ctx.status).json({ error: ctx.error });
+    return;
+  }
+  if (!checkRateLimit(`cons:${ctx.orgId}`, 15)) {
+    res.status(429).json({ error: 'Too many booking requests. Please wait a moment.' });
+    return;
+  }
+
+  const result = createConsultationBooking({
+    orgId: ctx.orgId,
+    businessName: parsed.data.businessName,
+    requesterName: parsed.data.requesterName,
+    requesterEmail: parsed.data.requesterEmail,
+    requesterPhone: parsed.data.requesterPhone,
+    category: parsed.data.category,
+    date: parsed.data.date,
+    timeSlot: parsed.data.timeSlot,
+    timezone: parsed.data.timezone,
+    notes: parsed.data.notes,
+  });
+
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+  res.status(201).json({ ok: true, booking: result.booking });
+});
+
+app.patch('/api/consultations/:bookingId', async (req, res) => {
+  const parsed = ConsultationPatchSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid reschedule or cancellation payload.' });
+    return;
+  }
+  const ctx = await resolveTenantContext(req, parsed.data.orgId);
+  if (!ctx.ok) {
+    res.status(ctx.status).json({ error: ctx.error });
+    return;
+  }
+
+  const result = updateConsultationBooking({
+    bookingId: req.params.bookingId,
+    callerOrgId: ctx.orgId,
+    isPlatformAdmin: false,
+    date: parsed.data.date,
+    timeSlot: parsed.data.timeSlot,
+    timezone: parsed.data.timezone,
+    notes: parsed.data.notes,
+    status: parsed.data.status,
+  });
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+  res.json({ ok: true, booking: result.booking });
+});
+
+app.get('/api/support-cases', async (req, res) => {
+  const ctx = await resolveTenantContext(req, String(req.query.orgId || ''));
+  if (!ctx.ok) {
+    res.status(ctx.status).json({ error: ctx.error });
+    return;
+  }
+  res.json({
+    cases: listSupportCasesForOrg(ctx.orgId),
+    errorEvents: listErrorEventsForOrg(ctx.orgId),
+  });
+});
+
+app.post('/api/support-cases', async (req, res) => {
+  const parsed = SupportCaseCreateSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Provide a clear title and category for assistance.' });
+    return;
+  }
+  const ctx = await resolveTenantContext(req, parsed.data.orgId);
+  if (!ctx.ok) {
+    res.status(ctx.status).json({ error: ctx.error });
+    return;
+  }
+  if (!checkRateLimit(`case:${ctx.orgId}`, 12)) {
+    res.status(429).json({ error: 'Too many support requests sent recently.' });
+    return;
+  }
+
+  const supportCase = createCustomerSupportCase({
+    orgId: ctx.orgId,
+    businessName: parsed.data.businessName,
+    contactEmail: parsed.data.contactEmail,
+    category: parsed.data.category,
+    severity: parsed.data.severity,
+    title: parsed.data.title,
+    supportingEvidence: parsed.data.supportingEvidence,
+    recommendedNextAction: parsed.data.recommendedNextAction,
+    linkedIssueId: parsed.data.linkedIssueId,
+    origin: 'customer_request',
+  });
+  res.status(201).json({ ok: true, supportCase });
+});
+
+app.post('/api/business-care/guide', async (req, res) => {
+  const parsed = BusinessCareGuideSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Please ask a clear question.' });
+    return;
+  }
+  const rateKey = req.ip || 'care-anon';
+  if (!checkRateLimit(`careguide:${rateKey}`, 25)) {
+    res.status(429).json({ error: 'Please wait a moment before asking another question.' });
+    return;
+  }
+
+  const result = await runBusinessCareCoachWithFallback(parsed.data);
+  res.json({ ok: true, ...result });
+});
+
+app.post('/api/business-care/health-sync', async (req, res) => {
+  const parsed = HealthSyncSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid health sync payload.' });
+    return;
+  }
+  const ctx = await resolveTenantContext(req, parsed.data.orgId);
+  if (!ctx.ok) {
+    res.status(ctx.status).json({ error: ctx.error });
+    return;
+  }
+
+  const synced = syncTenantHealthSnapshot({
+    orgId: ctx.orgId,
+    businessName: parsed.data.businessName,
+    ownerName: parsed.data.ownerName,
+    contactEmail: parsed.data.contactEmail,
+    overallStatus: parsed.data.overallStatus,
+    onboardingCompletionPercent: parsed.data.onboardingCompletionPercent,
+    openIssuesCount: parsed.data.openIssuesCount,
+    criticalCount: parsed.data.criticalCount,
+    highCount: parsed.data.highCount,
+    unfollowedLeadsCount: parsed.data.unfollowedLeadsCount,
+    errorCount7d: parsed.data.errorCount7d,
+    allowSupportDiagnostics: parsed.data.allowSupportDiagnostics,
+    monitoringDisclosedAt: parsed.data.monitoringDisclosedAt,
+    topSignals: parsed.data.topSignals,
+    lastSyncedAt: new Date().toISOString(),
+  });
+  res.json({ ok: true, flaggedCount: synced.autoFlaggedCases.length });
+});
+
+app.post('/api/telemetry/error', async (req, res) => {
+  const parsed = TelemetryErrorSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid error event.' });
+    return;
+  }
+  const ctx = await resolveTenantContext(req, parsed.data.orgId);
+  if (!ctx.ok) {
+    res.status(ctx.status).json({ error: ctx.error });
+    return;
+  }
+  if (!checkRateLimit(`err:${ctx.orgId}`, 30)) {
+    res.status(429).json({ error: 'Error telemetry rate limit reached.' });
+    return;
+  }
+
+  const result = recordAppErrorEvent({
+    orgId: ctx.orgId,
+    surface: parsed.data.surface,
+    errorCode: parsed.data.errorCode,
+    message: parsed.data.message,
+    businessName: parsed.data.businessName,
+    contactEmail: parsed.data.contactEmail,
+  });
+  res.status(201).json({ ok: true, event: result.event, escalated: Boolean(result.escalatedCase) });
+});
+
+app.get('/api/admin/customer-success', async (req, res) => {
+  try {
+    const verified = await verifyBearerToken(req);
+    if (!verified || !verified.emailVerified || !PLATFORM_ADMIN_EMAILS.has(verified.email)) {
+      res.status(403).json({ error: 'Platform administrator access required.' });
+      return;
+    }
+    res.json({ ok: true, ...getCustomerSuccessOverview(verified.email) });
+  } catch {
+    res.status(401).json({ error: 'Authentication required.' });
+  }
+});
+
+app.patch('/api/admin/support-cases/:caseId', async (req, res) => {
+  let verified;
+  try {
+    verified = await verifyBearerToken(req);
+    if (!verified || !verified.emailVerified || !PLATFORM_ADMIN_EMAILS.has(verified.email)) {
+      res.status(403).json({ error: 'Platform administrator access required.' });
+      return;
+    }
+  } catch {
+    res.status(401).json({ error: 'Authentication required.' });
+    return;
+  }
+
+  const parsed = AdminSupportCasePatchSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid support case update.' });
+    return;
+  }
+
+  const result = updateSupportCaseByAdmin({
+    caseId: req.params.caseId,
+    adminEmail: verified.email,
+    ...parsed.data,
+  });
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+  res.json({ ok: true, supportCase: result.supportCase });
+});
+
+app.patch('/api/admin/consultations/:bookingId', async (req, res) => {
+  let verified;
+  try {
+    verified = await verifyBearerToken(req);
+    if (!verified || !verified.emailVerified || !PLATFORM_ADMIN_EMAILS.has(verified.email)) {
+      res.status(403).json({ error: 'Platform administrator access required.' });
+      return;
+    }
+  } catch {
+    res.status(401).json({ error: 'Authentication required.' });
+    return;
+  }
+
+  const parsed = AdminConsultationPatchSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid consultation update payload.' });
+    return;
+  }
+
+  const result = updateConsultationBooking({
+    bookingId: req.params.bookingId,
+    callerOrgId: null,
+    isPlatformAdmin: true,
+    adminEmail: verified.email,
+    ...parsed.data,
+  });
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+  res.json({ ok: true, booking: result.booking });
 });
 
 async function startServer() {

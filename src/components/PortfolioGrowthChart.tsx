@@ -63,37 +63,37 @@ const ChartTooltip: React.FC<CustomTooltipProps> = ({
   const displayPortfolio = viewMode === 'growth' || (viewMode === 'combined' && showPortfolio);
 
   return (
-    <div className="bg-white border border-[#E4E7EB] rounded-lg px-3.5 py-3 shadow-[0_8px_24px_rgba(17,19,24,0.08)] min-w-[200px]">
-      <div className="text-xs font-semibold text-[#111318] pb-2 mb-2 border-b border-[#F1F3F5]">
+    <div className="glass-modal rounded-2xl px-3.5 py-3 min-w-[200px]">
+      <div className="text-xs font-semibold text-[#141413] pb-2 mb-2 border-b border-[#141413]/[0.07]">
         {point.label}
       </div>
       <div className="space-y-1.5 text-xs">
         {displayRevenue && (
           <div className="flex items-center justify-between gap-4">
-            <span className="flex items-center gap-1.5 text-[#4E5663]">
-              <span className="w-2 h-2 rounded-xs bg-[#111318] shrink-0" aria-hidden="true" />
+            <span className="flex items-center gap-1.5 text-[#52514D]">
+              <span className="w-2 h-2 rounded-xs bg-[#141413] shrink-0" aria-hidden="true" />
               Revenue
             </span>
-            <span className="font-mono font-medium text-[#111318] tabular-nums">
+            <span className="font-mono font-medium text-[#141413] tabular-nums">
               {formatCurrency(point.revenue, currency)}
             </span>
           </div>
         )}
         {viewMode === 'revenue' && (
           <div className="flex items-center justify-between gap-4">
-            <span className="text-[#6E7785] pl-3.5">Cumulative</span>
-            <span className="font-mono text-[#4E5663] tabular-nums">
+            <span className="text-[#76746E] pl-3.5">Cumulative</span>
+            <span className="font-mono text-[#52514D] tabular-nums">
               {formatCurrency(point.cumulativeRevenue, currency)}
             </span>
           </div>
         )}
         {displayPortfolio && (
           <div className="flex items-center justify-between gap-4">
-            <span className="flex items-center gap-1.5 text-[#4E5663]">
-              <span className="w-2 h-2 rounded-full bg-[#0F766E] shrink-0" aria-hidden="true" />
+            <span className="flex items-center gap-1.5 text-[#52514D]">
+              <span className="w-2 h-2 rounded-full bg-[#8A6D46] shrink-0" aria-hidden="true" />
               Portfolio value
             </span>
-            <span className="font-mono font-medium text-[#111318] tabular-nums">
+            <span className="font-mono font-medium text-[#141413] tabular-nums">
               {formatCurrency(point.portfolioValue, currency)}
             </span>
           </div>
@@ -162,7 +162,7 @@ export const PortfolioGrowthChart: React.FC<PortfolioGrowthChartProps> = ({
   };
 
   return (
-    <div className="lg:col-span-2 bg-white border border-[#E4E7EB] rounded-xl p-6 flex flex-col">
+    <div className="lg:col-span-2 bg-white/95 border border-[#141413]/[0.08] rounded-2xl p-6 shadow-[0_1px_3px_rgba(20,20,19,0.03)] flex flex-col">
       {/* Header row with title + range & mode controls */}
       <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
         <div>
@@ -225,7 +225,7 @@ export const PortfolioGrowthChart: React.FC<PortfolioGrowthChartProps> = ({
 
         <div className="flex items-center gap-2 flex-wrap">
           <div
-            className="inline-flex items-center p-0.5 bg-[#ECEEF1] rounded-lg"
+            className="inline-flex items-center p-0.5 bg-[#F2F0EA] rounded-lg"
             role="tablist"
             aria-label="Chart view mode"
           >
@@ -240,8 +240,8 @@ export const PortfolioGrowthChart: React.FC<PortfolioGrowthChartProps> = ({
                   onClick={() => setViewMode(mode.value)}
                   className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                     active
-                      ? 'bg-white text-[#111318] shadow-xs'
-                      : 'text-[#4E5663] hover:text-[#111318]'
+                      ? 'bg-white text-[#141413] shadow-xs'
+                      : 'text-[#52514D] hover:text-[#141413]'
                   }`}
                 >
                   {mode.label}
@@ -251,7 +251,7 @@ export const PortfolioGrowthChart: React.FC<PortfolioGrowthChartProps> = ({
           </div>
 
           <div
-            className="inline-flex items-center p-0.5 bg-[#ECEEF1] rounded-lg"
+            className="inline-flex items-center p-0.5 bg-[#F2F0EA] rounded-lg"
             role="tablist"
             aria-label="Chart timeframe"
           >
@@ -266,8 +266,8 @@ export const PortfolioGrowthChart: React.FC<PortfolioGrowthChartProps> = ({
                   onClick={() => setRange(opt.value)}
                   className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer tabular-nums ${
                     active
-                      ? 'bg-white text-[#111318] shadow-xs'
-                      : 'text-[#4E5663] hover:text-[#111318]'
+                      ? 'bg-white text-[#141413] shadow-xs'
+                      : 'text-[#52514D] hover:text-[#141413]'
                   }`}
                 >
                   {opt.label}
@@ -290,7 +290,7 @@ export const PortfolioGrowthChart: React.FC<PortfolioGrowthChartProps> = ({
                 showRevenue ? 'opacity-100 text-[#111318]' : 'opacity-40 text-[#6E7785]'
               }`}
             >
-              <span className="w-2.5 h-2.5 rounded-xs bg-[#111318] shrink-0" aria-hidden="true" />
+              <span className="w-2.5 h-2.5 rounded-xs bg-[#141413] shrink-0" aria-hidden="true" />
               <span>Monthly revenue</span>
             </button>
             <button
@@ -298,27 +298,27 @@ export const PortfolioGrowthChart: React.FC<PortfolioGrowthChartProps> = ({
               onClick={togglePortfolio}
               aria-pressed={showPortfolio}
               className={`inline-flex items-center gap-1.5 transition-opacity cursor-pointer ${
-                showPortfolio ? 'opacity-100 text-[#111318]' : 'opacity-40 text-[#6E7785]'
+                showPortfolio ? 'opacity-100 text-[#141413]' : 'opacity-40 text-[#76746E]'
               }`}
             >
-              <span className="w-2.5 h-2.5 rounded-full bg-[#0F766E] shrink-0" aria-hidden="true" />
+              <span className="w-2.5 h-2.5 rounded-full bg-[#8A6D46] shrink-0" aria-hidden="true" />
               <span>Portfolio value</span>
             </button>
           </>
         ) : viewMode === 'revenue' ? (
           <>
-            <span className="inline-flex items-center gap-1.5 text-[#4E5663]">
-              <span className="w-2.5 h-2.5 rounded-xs bg-[#111318] shrink-0" aria-hidden="true" />
+            <span className="inline-flex items-center gap-1.5 text-[#52514D]">
+              <span className="w-2.5 h-2.5 rounded-xs bg-[#141413] shrink-0" aria-hidden="true" />
               <span>Monthly revenue</span>
             </span>
-            <span className="inline-flex items-center gap-1.5 text-[#4E5663]">
-              <span className="w-3 h-0.5 bg-[#0F766E] shrink-0" aria-hidden="true" />
+            <span className="inline-flex items-center gap-1.5 text-[#52514D]">
+              <span className="w-3 h-0.5 bg-[#8A6D46] shrink-0" aria-hidden="true" />
               <span>Cumulative revenue</span>
             </span>
           </>
         ) : (
-          <span className="inline-flex items-center gap-1.5 text-[#4E5663]">
-            <span className="w-2.5 h-2.5 rounded-full bg-[#0F766E] shrink-0" aria-hidden="true" />
+          <span className="inline-flex items-center gap-1.5 text-[#52514D]">
+            <span className="w-2.5 h-2.5 rounded-full bg-[#8A6D46] shrink-0" aria-hidden="true" />
             <span>Cumulative portfolio value</span>
           </span>
         )}
@@ -335,16 +335,16 @@ export const PortfolioGrowthChart: React.FC<PortfolioGrowthChartProps> = ({
             <ComposedChart data={timeline} margin={{ top: 10, right: 8, left: 0, bottom: 0 }}>
               <defs>
                 <linearGradient id="portfolioValueFill" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="#0F766E" stopOpacity={0.18} />
-                  <stop offset="100%" stopColor="#0F766E" stopOpacity={0.01} />
+                  <stop offset="0%" stopColor="#8A6D46" stopOpacity={0.22} />
+                  <stop offset="100%" stopColor="#8A6D46" stopOpacity={0.01} />
                 </linearGradient>
               </defs>
-              <CartesianGrid strokeDasharray="3 3" stroke="#F1F3F5" vertical={false} />
+              <CartesianGrid strokeDasharray="3 3" stroke="#ECEAE4" vertical={false} />
               <XAxis
                 dataKey="label"
                 axisLine={false}
                 tickLine={false}
-                tick={{ fill: '#6E7785', fontSize: 12 }}
+                tick={{ fill: '#76746E', fontSize: 12 }}
                 interval={range === 12 ? 1 : 0}
               />
               <YAxis
@@ -352,7 +352,7 @@ export const PortfolioGrowthChart: React.FC<PortfolioGrowthChartProps> = ({
                 axisLine={false}
                 tickLine={false}
                 width={56}
-                tick={{ fill: '#6E7785', fontSize: 11 }}
+                tick={{ fill: '#76746E', fontSize: 11 }}
                 tickFormatter={formatAxisCurrency}
               />
               {viewMode === 'combined' && effectiveShowRevenue && effectiveShowPortfolio && (
@@ -362,12 +362,12 @@ export const PortfolioGrowthChart: React.FC<PortfolioGrowthChartProps> = ({
                   axisLine={false}
                   tickLine={false}
                   width={56}
-                  tick={{ fill: '#0F766E', fontSize: 11 }}
+                  tick={{ fill: '#8A6D46', fontSize: 11 }}
                   tickFormatter={formatAxisCurrency}
                 />
               )}
               <Tooltip
-                cursor={{ fill: '#F8F9FA' }}
+                cursor={{ fill: '#F6F5F1' }}
                 content={
                   <ChartTooltip
                     currency={currency}
@@ -383,9 +383,9 @@ export const PortfolioGrowthChart: React.FC<PortfolioGrowthChartProps> = ({
                   yAxisId="left"
                   dataKey="revenue"
                   name="Monthly revenue"
-                  fill="#111318"
-                  radius={[4, 4, 0, 0]}
-                  maxBarSize={range === 12 ? 26 : 42}
+                  fill="#141413"
+                  radius={[6, 6, 0, 0]}
+                  maxBarSize={range === 12 ? 26 : 40}
                 />
               )}
 
@@ -395,10 +395,10 @@ export const PortfolioGrowthChart: React.FC<PortfolioGrowthChartProps> = ({
                   type="monotone"
                   dataKey="cumulativeRevenue"
                   name="Cumulative revenue"
-                  stroke="#0F766E"
+                  stroke="#8A6D46"
                   strokeWidth={2}
-                  dot={{ r: 3, fill: '#FFFFFF', stroke: '#0F766E', strokeWidth: 2 }}
-                  activeDot={{ r: 5, fill: '#0F766E', stroke: '#FFFFFF', strokeWidth: 2 }}
+                  dot={{ r: 3, fill: '#FFFFFF', stroke: '#8A6D46', strokeWidth: 2 }}
+                  activeDot={{ r: 5, fill: '#8A6D46', stroke: '#FFFFFF', strokeWidth: 2 }}
                 />
               )}
 
@@ -408,11 +408,11 @@ export const PortfolioGrowthChart: React.FC<PortfolioGrowthChartProps> = ({
                   type="monotone"
                   dataKey="portfolioValue"
                   name="Portfolio value"
-                  stroke="#0F766E"
+                  stroke="#8A6D46"
                   strokeWidth={2.25}
                   fill="url(#portfolioValueFill)"
-                  dot={{ r: 3, fill: '#FFFFFF', stroke: '#0F766E', strokeWidth: 2 }}
-                  activeDot={{ r: 5, fill: '#0F766E', stroke: '#FFFFFF', strokeWidth: 2 }}
+                  dot={{ r: 3, fill: '#FFFFFF', stroke: '#8A6D46', strokeWidth: 2 }}
+                  activeDot={{ r: 5, fill: '#8A6D46', stroke: '#FFFFFF', strokeWidth: 2 }}
                 />
               )}
             </ComposedChart>

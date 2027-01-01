@@ -1,14 +1,30 @@
 import React, { useState } from 'react';
-import { Shield, Trash2, X } from 'lucide-react';
+import { Shield, Trash2, UserPlus } from 'lucide-react';
 import type { MemberRole, Organization, OrganizationMember } from '../types/domain';
 import { formatRelativeDate } from '../lib/businessLogic';
+import {
+  Button,
+  Card,
+  ConfirmDialog,
+  ErrorBanner,
+  FieldLabel,
+  Input,
+  Modal,
+  PageHeader,
+  Select,
+  StatusTag,
+} from './ui';
 
 interface TeamViewProps {
   organization: Organization;
   members: OrganizationMember[];
   openAddSignal: number;
   onAddMember: (payload: { displayName: string; email: string; role: MemberRole }) => Promise<void>;
-  onUpdateMemberRole: (id: string, role: MemberRole, status?: OrganizationMember['status']) => Promise<void>;
+  onUpdateMemberRole: (
+    id: string,
+    role: MemberRole,
+    status?: OrganizationMember['status']
+  ) => Promise<void>;
   onRemoveMember: (id: string) => Promise<void>;
 }
 
@@ -16,17 +32,20 @@ const ROLE_PERMISSIONS: Array<{ role: MemberRole; label: string; scope: string }
   {
     role: 'owner',
     label: 'Owner',
-    scope: 'Full control over billing, team RBAC, portfolio, financials, Website Bot, and audit logs.',
+    scope:
+      'Full control over billing, team RBAC, portfolio, financials, Website Bot, and audit logs.',
   },
   {
     role: 'admin',
     label: 'Admin',
-    scope: 'Manage properties, leads, transactions, AI Business Manager, and Website Bot settings.',
+    scope:
+      'Manage properties, leads, transactions, AI Business Manager, and Website Bot settings.',
   },
   {
     role: 'agent',
     label: 'Agent',
-    scope: 'Manage assigned leads, viewings, and listing updates; cannot modify billing or remove members.',
+    scope:
+      'Manage assigned leads, viewings, and listing updates; cannot modify billing or remove members.',
   },
 ];
 
@@ -44,6 +63,7 @@ export const TeamView: React.FC<TeamViewProps> = ({
   const [role, setRole] = useState<MemberRole>('agent');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [confirmRemove, setConfirmRemove] = useState<OrganizationMember | null>(null);
 
   const lastSignalRef = React.useRef(openAddSignal);
   React.useEffect(() => {
@@ -77,20 +97,107 @@ export const TeamView: React.FC<TeamViewProps> = ({
 
   return (
     <div className="space-y-6 max-w-5xl animate-panel-in">
-      <section className="bg-white border border-[#E4E7EB] rounded-xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="space-y-1">
-          <h2 className="font-display text-lg font-semibold text-[#111318]">{organization.businessName}</h2>
+      <PageHeader
+        eyebrow="Organization"
+        title="Team"
+        description={`Role-based access control for ${organization.businessName} (${organization.id}).`}
+        actions={
+          <Button
+            variant="primary"
+            leadingIcon={<UserPlus className="w-3.5 h-3.5" aria-hidden="true" />}
+            onClick={() => {
+              setError('');
+              setModalOpen(true);
+            }}
+          >
+            Invite member
+          </Button>
+        }
+      />
+
+      <Card padding="md" className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="space-y-0.5">
+          <div className="text-sm font-semibold text-[#111318]">{organization.businessName}</div>
           <p className="text-xs text-[#6E7785]">
-            Organization ID: <span className="font-mono text-[#111318]">{organization.id}</span> · Multi-tenant isolated workspace
+            Organization ID: <span className="font-mono text-[#111318]">{organization.id}</span> ·
+            Multi-tenant isolated workspace
           </p>
         </div>
-        <div className="flex items-center gap-2 text-xs text-[#0F766E] font-medium">
+        <div className="flex items-center gap-2 text-xs text-[#0F766E] font-medium shrink-0">
           <Shield className="w-4 h-4" aria-hidden="true" />
           <span>Role-based access enforced</span>
         </div>
-      </section>
+      </Card>
 
-      <section className="bg-white border border-[#E4E7EB] rounded-xl overflow-x-auto">
+      {/* Mobile Cards */}
+      <div className="md:hidden space-y-3">
+        {members.map((m) => (
+          <Card key={m.id} padding="md" className="space-y-3">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-sm font-semibold text-[#111318] truncate">
+                  {m.displayName}
+                </div>
+                <div className="text-xs text-[#6E7785] truncate">{m.email}</div>
+              </div>
+              <StatusTag
+                tone={
+                  m.status === 'active'
+                    ? 'success'
+                    : m.status === 'suspended'
+                      ? 'danger'
+                      : 'warning'
+                }
+              >
+                {m.status === 'active' ? 'Active' : m.status === 'suspended' ? 'Suspended' : 'Invited'}
+              </StatusTag>
+            </div>
+            <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#F1F3F5] text-xs">
+              {m.role === 'owner' ? (
+                <span className="font-semibold text-[#111318]">Owner</span>
+              ) : (
+                <Select
+                  aria-label={`Role for ${m.displayName}`}
+                  value={m.role}
+                  onChange={(e) => onUpdateMemberRole(m.id, e.target.value as MemberRole)}
+                  className="w-auto h-8 text-xs"
+                >
+                  <option value="admin">Admin</option>
+                  <option value="agent">Agent</option>
+                </Select>
+              )}
+              {m.role !== 'owner' && (
+                <div className="flex items-center gap-2">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() =>
+                      onUpdateMemberRole(
+                        m.id,
+                        m.role,
+                        m.status === 'suspended' ? 'active' : 'suspended'
+                      )
+                    }
+                  >
+                    {m.status === 'suspended' ? 'Reactivate' : 'Suspend'}
+                  </Button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmRemove(m)}
+                    aria-label={`Remove ${m.displayName}`}
+                    className="p-2 text-[#6E7785] hover:text-[#B91C1C] cursor-pointer"
+                  >
+                    <Trash2 className="w-4 h-4" aria-hidden="true" />
+                  </button>
+                </div>
+              )}
+            </div>
+          </Card>
+        ))}
+      </div>
+
+      {/* Desktop Table */}
+      <Card padding="none" className="hidden md:block overflow-x-auto">
         <table className="w-full text-left border-collapse min-w-[640px]">
           <thead>
             <tr className="border-b border-[#E4E7EB] text-xs font-medium text-[#6E7785]">
@@ -112,38 +219,48 @@ export const TeamView: React.FC<TeamViewProps> = ({
                   {m.role === 'owner' ? (
                     <span className="text-xs font-semibold text-[#111318]">Owner</span>
                   ) : (
-                    <select
+                    <Select
                       aria-label={`Role for ${m.displayName}`}
                       value={m.role}
                       onChange={(e) => onUpdateMemberRole(m.id, e.target.value as MemberRole)}
-                      className="text-xs bg-white border border-[#D1D5DB] rounded-md px-2 py-1 cursor-pointer"
+                      className="w-auto h-8 text-xs px-2 py-1"
                     >
                       <option value="admin">Admin</option>
                       <option value="agent">Agent</option>
-                    </select>
+                    </Select>
                   )}
                 </td>
                 <td className="py-3.5 px-4 text-xs">
-                  <span
-                    className={
+                  <StatusTag
+                    tone={
                       m.status === 'active'
-                        ? 'text-[#0F766E] font-medium'
+                        ? 'success'
                         : m.status === 'suspended'
-                          ? 'text-[#B91C1C] font-medium'
-                          : 'text-[#B45309] font-medium'
+                          ? 'danger'
+                          : 'warning'
                     }
                   >
-                    {m.status === 'active' ? 'Active' : m.status === 'suspended' ? 'Suspended' : 'Invited'}
-                  </span>
+                    {m.status === 'active'
+                      ? 'Active'
+                      : m.status === 'suspended'
+                        ? 'Suspended'
+                        : 'Invited'}
+                  </StatusTag>
                 </td>
-                <td className="py-3.5 px-4 text-xs text-[#6E7785] tabular-nums">{formatRelativeDate(m.createdAt)}</td>
+                <td className="py-3.5 px-4 text-xs text-[#6E7785] tabular-nums">
+                  {formatRelativeDate(m.createdAt)}
+                </td>
                 <td className="py-3.5 px-4 text-right whitespace-nowrap">
                   {m.role !== 'owner' && (
                     <>
                       <button
                         type="button"
                         onClick={() =>
-                          onUpdateMemberRole(m.id, m.role, m.status === 'suspended' ? 'active' : 'suspended')
+                          onUpdateMemberRole(
+                            m.id,
+                            m.role,
+                            m.status === 'suspended' ? 'active' : 'suspended'
+                          )
                         }
                         className="text-xs text-[#4E5663] hover:text-[#111318] mr-3 cursor-pointer"
                       >
@@ -151,7 +268,7 @@ export const TeamView: React.FC<TeamViewProps> = ({
                       </button>
                       <button
                         type="button"
-                        onClick={() => onRemoveMember(m.id)}
+                        onClick={() => setConfirmRemove(m)}
                         aria-label={`Remove ${m.displayName}`}
                         className="p-1.5 text-[#6E7785] hover:text-[#B91C1C] cursor-pointer"
                       >
@@ -164,112 +281,92 @@ export const TeamView: React.FC<TeamViewProps> = ({
             ))}
           </tbody>
         </table>
-      </section>
+      </Card>
 
       <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
         {ROLE_PERMISSIONS.map((rp) => (
-          <div key={rp.role} className="bg-white border border-[#E4E7EB] rounded-xl p-5 space-y-1.5">
-            <h3 className="text-sm font-semibold text-[#111318]">{rp.label}</h3>
+          <Card key={rp.role} padding="md" className="space-y-1.5">
+            <h2 className="text-sm font-semibold text-[#111318]">{rp.label}</h2>
             <p className="text-xs text-[#6E7785] leading-relaxed">{rp.scope}</p>
-          </div>
+          </Card>
         ))}
       </section>
 
-      {modalOpen && (
-        <div
-          className="fixed inset-0 z-50 bg-black/40 backdrop-blur-[1px] flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Invite team member"
-        >
-          <form
-            onSubmit={handleInvite}
-            className="w-full max-w-md bg-white border border-[#E4E7EB] rounded-xl p-6 space-y-4 shadow-2xl animate-panel-in"
-          >
-            <div className="flex items-center justify-between">
-              <h2 className="font-display text-lg font-semibold text-[#111318]">Invite team member</h2>
-              <button
-                type="button"
-                onClick={() => setModalOpen(false)}
-                aria-label="Close invite modal"
-                className="p-1.5 text-[#6E7785] hover:text-[#111318] cursor-pointer"
-              >
-                <X className="w-5 h-5" aria-hidden="true" />
-              </button>
-            </div>
+      <ConfirmDialog
+        open={Boolean(confirmRemove)}
+        onCancel={() => setConfirmRemove(null)}
+        onConfirm={async () => {
+          if (!confirmRemove) return;
+          const id = confirmRemove.id;
+          setConfirmRemove(null);
+          await onRemoveMember(id);
+        }}
+        title="Remove team member?"
+        description={
+          confirmRemove
+            ? `Remove ${confirmRemove.displayName} (${confirmRemove.email}) from ${organization.businessName}? Their workspace access will be revoked immediately.`
+            : ''
+        }
+        confirmLabel="Remove member"
+      />
 
-            {error && (
-              <div className="bg-[#FEF2F2] border border-[#FECACA] text-[#B91C1C] text-xs rounded-lg p-3">
-                {error}
-              </div>
-            )}
+      <Modal
+        open={modalOpen}
+        onClose={() => setModalOpen(false)}
+        title="Invite team member"
+        subtitle="Add an administrator or real estate agent to this organization."
+        maxWidthClass="max-w-md"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setModalOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" form="invite-member-form" variant="primary" disabled={saving}>
+              {saving ? 'Adding...' : 'Add member'}
+            </Button>
+          </>
+        }
+      >
+        <form id="invite-member-form" onSubmit={handleInvite} className="space-y-4">
+          {error && <ErrorBanner message={error} />}
 
-            <div className="space-y-3">
-              <div>
-                <label htmlFor="mem-name" className="block text-xs font-medium text-[#4E5663] mb-1">
-                  Full name
-                </label>
-                <input
-                  id="mem-name"
-                  type="text"
-                  required
-                  value={displayName}
-                  onChange={(e) => setDisplayName(e.target.value)}
-                  className="w-full h-10 px-3 text-sm border border-[#D1D5DB] rounded-lg"
-                />
-              </div>
-              <div>
-                <label htmlFor="mem-email" className="block text-xs font-medium text-[#4E5663] mb-1">
-                  Email address
-                </label>
-                <input
-                  id="mem-email"
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  className="w-full h-10 px-3 text-sm border border-[#D1D5DB] rounded-lg"
-                />
-              </div>
-              <div>
-                <label htmlFor="mem-role" className="block text-xs font-medium text-[#4E5663] mb-1">
-                  Role
-                </label>
-                <select
-                  id="mem-role"
-                  value={role}
-                  onChange={(e) => setRole(e.target.value as MemberRole)}
-                  className="w-full h-10 px-3 text-sm bg-white border border-[#D1D5DB] rounded-lg"
-                >
-                  <option value="admin">Admin</option>
-                  <option value="agent">Agent</option>
-                </select>
-              </div>
-            </div>
+          <div>
+            <FieldLabel htmlFor="mem-name">Full name</FieldLabel>
+            <Input
+              id="mem-name"
+              type="text"
+              required
+              value={displayName}
+              onChange={(e) => setDisplayName(e.target.value)}
+            />
+          </div>
+          <div>
+            <FieldLabel htmlFor="mem-email">Email address</FieldLabel>
+            <Input
+              id="mem-email"
+              type="email"
+              required
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+            />
+          </div>
+          <div>
+            <FieldLabel htmlFor="mem-role">Role</FieldLabel>
+            <Select
+              id="mem-role"
+              value={role}
+              onChange={(e) => setRole(e.target.value as MemberRole)}
+            >
+              <option value="admin">Admin</option>
+              <option value="agent">Agent</option>
+            </Select>
+          </div>
 
-            <p className="text-[11px] text-[#6E7785]">
-              Note: Email invitation delivery requires configuring your transactional email provider. Invites are persisted in the organization directory.
-            </p>
-
-            <div className="flex justify-end gap-2 pt-2 border-t border-[#F1F3F5]">
-              <button
-                type="button"
-                onClick={() => setModalOpen(false)}
-                className="px-4 py-2 text-xs font-medium border border-[#D1D5DB] text-[#111318] rounded-lg cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={saving}
-                className="px-5 py-2 text-xs font-medium bg-[#111318] text-white rounded-lg disabled:opacity-50 cursor-pointer"
-              >
-                {saving ? 'Adding...' : 'Add member'}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+          <p className="text-[11px] text-[#6E7785] leading-relaxed">
+            Email invitation delivery uses your configured transactional provider. Records save immediately to the organization directory.
+          </p>
+        </form>
+      </Modal>
     </div>
   );
 };
