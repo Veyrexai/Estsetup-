@@ -10,6 +10,13 @@ import type {
   SupportCase,
   VisitorConversation,
 } from '../src/types/domain.ts';
+import {
+  getStoreBackendInfo,
+  isFirestoreBackendRequested,
+  loadStoreFromFirestore,
+  saveStoreToFirestore,
+  type StoreBackendInfo,
+} from './firestoreBackend.ts';
 
 export interface StoredInboxThread extends InboxThread {
   visitorToken: string;
@@ -96,6 +103,14 @@ export interface AdminAuditRecord {
   createdAt: string;
 }
 
+export interface PlatformPricingConfig {
+  planName: string;
+  setupFee: number;
+  monthlyFee: number;
+  includedMessages: number;
+  overagePerMessage: number;
+}
+
 export interface PersistentStoreState {
   version: number;
   widgets: Record<string, StoredWidgetRecord>;
@@ -110,6 +125,15 @@ export interface PersistentStoreState {
   errorEvents: AppErrorEvent[];
   tenantHealthSnapshots: Record<string, TenantHealthSnapshot>;
   adminAuditLogs: AdminAuditRecord[];
+  platformPricing?: PlatformPricingConfig;
+}
+
+export interface StoreHealthStatus {
+  backend: StoreBackendInfo;
+  hydratedFromFirestore: boolean;
+  lastWriteAt: string | null;
+  lastWriteError: string | null;
+  readOnlyFilesystemFallback: boolean;
 }
 
 function resolveStorePath(): string {
@@ -139,6 +163,31 @@ function createEmptyState(): PersistentStoreState {
 
 let cachedState: PersistentStoreState | null = null;
 let loadedPath: string | null = null;
+let hydratedFromFirestore = false;
+let hydrationPromise: Promise<void> | null = null;
+let lastWriteAt: string | null = null;
+let lastWriteError: string | null = null;
+let warnedProductionJson = false;
+let pendingFirestoreFlush: Promise<void> | null = null;
+
+function mergeParsedState(parsed: Partial<PersistentStoreState>): PersistentStoreState {
+  return {
+    version: 2,
+    widgets: parsed.widgets ?? {},
+    sites: parsed.sites ?? {},
+    leads: parsed.leads ?? {},
+    conversations: parsed.conversations ?? {},
+    inboxThreads: parsed.inboxThreads ?? {},
+    idempotency: parsed.idempotency ?? {},
+    securityLogs: Array.isArray(parsed.securityLogs) ? parsed.securityLogs : [],
+    consultations: Array.isArray(parsed.consultations) ? parsed.consultations : [],
+    supportCases: Array.isArray(parsed.supportCases) ? parsed.supportCases : [],
+    errorEvents: Array.isArray(parsed.errorEvents) ? parsed.errorEvents : [],
+    tenantHealthSnapshots: parsed.tenantHealthSnapshots ?? {},
+    adminAuditLogs: Array.isArray(parsed.adminAuditLogs) ? parsed.adminAuditLogs : [],
+    ...(parsed.platformPricing ? { platformPricing: parsed.platformPricing } : {}),
+  };
+}
 
 export function getPersistentStore(): PersistentStoreState {
   const targetPath = resolveStorePath();
@@ -150,21 +199,7 @@ export function getPersistentStore(): PersistentStoreState {
     if (fs.existsSync(targetPath)) {
       const raw = fs.readFileSync(targetPath, 'utf8');
       const parsed = JSON.parse(raw) as Partial<PersistentStoreState>;
-      cachedState = {
-        version: 2,
-        widgets: parsed.widgets ?? {},
-        sites: parsed.sites ?? {},
-        leads: parsed.leads ?? {},
-        conversations: parsed.conversations ?? {},
-        inboxThreads: parsed.inboxThreads ?? {},
-        idempotency: parsed.idempotency ?? {},
-        securityLogs: Array.isArray(parsed.securityLogs) ? parsed.securityLogs : [],
-        consultations: Array.isArray(parsed.consultations) ? parsed.consultations : [],
-        supportCases: Array.isArray(parsed.supportCases) ? parsed.supportCases : [],
-        errorEvents: Array.isArray(parsed.errorEvents) ? parsed.errorEvents : [],
-        tenantHealthSnapshots: parsed.tenantHealthSnapshots ?? {},
-        adminAuditLogs: Array.isArray(parsed.adminAuditLogs) ? parsed.adminAuditLogs : [],
-      };
+      cachedState = mergeParsedState(parsed);
       loadedPath = targetPath;
       return cachedState;
     }
@@ -177,8 +212,57 @@ export function getPersistentStore(): PersistentStoreState {
   return cachedState;
 }
 
+export async function hydrateStoreIfConfigured(): Promise<void> {
+  if (!isFirestoreBackendRequested()) {
+    if (process.env.NODE_ENV === 'production' && !warnedProductionJson) {
+      warnedProductionJson = true;
+      console.warn(
+        '[ESTSETUP] Running in production with local JSON persistence. Configure FIREBASE_SERVICE_ACCOUNT_JSON + ESTSETUP_STORE_BACKEND=firestore for durable serverless storage.'
+      );
+    }
+    return;
+  }
+  if (hydratedFromFirestore) return;
+  if (hydrationPromise) return hydrationPromise;
+
+  hydrationPromise = (async () => {
+    try {
+      const remote = await loadStoreFromFirestore();
+      if (remote) {
+        cachedState = mergeParsedState(remote);
+        loadedPath = resolveStorePath();
+        hydratedFromFirestore = true;
+        lastWriteError = null;
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      lastWriteError = `Firestore hydration failed: ${msg}`;
+      console.error('[ESTSETUP] Firestore hydration error:', msg);
+    } finally {
+      hydrationPromise = null;
+    }
+  })();
+
+  return hydrationPromise;
+}
+
 export function flushPersistentStore(): void {
   const state = getPersistentStore();
+
+  if (isFirestoreBackendRequested()) {
+    pendingFirestoreFlush = saveStoreToFirestore(state)
+      .then(() => {
+        lastWriteAt = new Date().toISOString();
+        lastWriteError = null;
+      })
+      .catch((err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        lastWriteError = `Firestore write failed: ${msg}`;
+        console.error('[ESTSETUP] Could not flush store to Firestore:', msg);
+      });
+    return;
+  }
+
   const targetPath = resolveStorePath();
   const dir = path.dirname(targetPath);
 
@@ -186,17 +270,42 @@ export function flushPersistentStore(): void {
     if (!fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true });
     }
-    const tmpPath = `${targetPath}.tmp.${process.pid}`;
+    const tmpPath = `${targetPath}.tmp.${process.pid}.${Date.now()}`;
     fs.writeFileSync(tmpPath, JSON.stringify(state, null, 2), 'utf8');
     fs.renameSync(tmpPath, targetPath);
+    lastWriteAt = new Date().toISOString();
+    lastWriteError = null;
   } catch (err) {
-    console.warn('[ESTSETUP] Could not flush persistent store:', err instanceof Error ? err.message : err);
+    const msg = err instanceof Error ? err.message : String(err);
+    lastWriteError = msg;
+    console.warn('[ESTSETUP] Could not flush persistent store:', msg);
   }
+}
+
+export async function awaitPendingStoreFlush(): Promise<void> {
+  if (pendingFirestoreFlush) {
+    await pendingFirestoreFlush;
+  }
+}
+
+export function getStoreHealth(): StoreHealthStatus {
+  const backend = getStoreBackendInfo();
+  const readOnlyFilesystemFallback =
+    backend.mode === 'json' &&
+    Boolean(lastWriteError && /EROFS|EACCES|EPERM|read-only/i.test(lastWriteError));
+  return {
+    backend,
+    hydratedFromFirestore,
+    lastWriteAt,
+    lastWriteError,
+    readOnlyFilesystemFallback,
+  };
 }
 
 export function reloadPersistentStoreFromDisk(): PersistentStoreState {
   cachedState = null;
   loadedPath = null;
+  hydratedFromFirestore = false;
   return getPersistentStore();
 }
 

@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { ChevronLeft, ChevronRight, Expand, X } from 'lucide-react';
 import type { PropertyImageItem } from '../types/domain';
 import { PropertyImage } from './PropertyImage';
@@ -34,6 +35,8 @@ export const PropertyGallery: React.FC<PropertyGalleryProps> = ({
 
   useEffect(() => {
     if (!lightboxOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === 'Escape') setLightboxOpen(false);
       if (e.key === 'ArrowRight' && displayList.length > 1) {
@@ -44,7 +47,10 @@ export const PropertyGallery: React.FC<PropertyGalleryProps> = ({
       }
     }
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      document.body.style.overflow = prevOverflow;
+    };
   }, [lightboxOpen, displayList.length]);
 
   if (displayList.length === 0) {
@@ -140,88 +146,91 @@ export const PropertyGallery: React.FC<PropertyGalleryProps> = ({
       )}
 
       {/* Full-screen Lightbox Viewer */}
-      {lightboxOpen && (
-        <div
-          className="fixed inset-0 z-[100] bg-[#0B0D12]/92 backdrop-blur-xl flex flex-col justify-between p-4 sm:p-6 animate-panel-in"
-          role="dialog"
-          aria-modal="true"
-          aria-label={`${propertyName} full-screen image viewer`}
-          onClick={() => setLightboxOpen(false)}
-        >
+      {lightboxOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
           <div
-            className="flex items-center justify-between text-white"
-            onClick={(e) => e.stopPropagation()}
+            className="fixed inset-0 z-[100] bg-[#0B0D12]/92 backdrop-blur-xl flex flex-col justify-between p-4 sm:p-6 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))]"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`${propertyName} full-screen image viewer`}
+            onClick={() => setLightboxOpen(false)}
           >
-            <div className="min-w-0">
-              <p className="text-sm font-medium truncate">{propertyName}</p>
-              <p className="text-xs text-white/65 font-mono tabular-nums">
-                {safeIdx + 1} of {displayList.length}
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setLightboxOpen(false)}
-              aria-label="Close full-screen viewer"
-              className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition-colors"
-            >
-              <X className="w-5 h-5" />
-            </button>
-          </div>
-
-          <div
-            className="relative flex-1 flex items-center justify-center my-4 min-h-0"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <img
-              src={current.url}
-              alt={current.name}
-              className="max-h-full max-w-full rounded-xl object-contain shadow-2xl"
-            />
-            {displayList.length > 1 && (
-              <>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setActiveIndex((prev) => (prev - 1 + displayList.length) % displayList.length)
-                  }
-                  aria-label="Previous photo"
-                  className="absolute left-2 sm:left-4 w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center transition-colors backdrop-blur-md"
-                >
-                  <ChevronLeft className="w-5 h-5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveIndex((prev) => (prev + 1) % displayList.length)}
-                  aria-label="Next photo"
-                  className="absolute right-2 sm:right-4 w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center transition-colors backdrop-blur-md"
-                >
-                  <ChevronRight className="w-5 h-5" />
-                </button>
-              </>
-            )}
-          </div>
-
-          {displayList.length > 1 && (
             <div
-              className="flex items-center justify-center gap-2 overflow-x-auto pb-1"
+              className="flex items-center justify-between text-white"
               onClick={(e) => e.stopPropagation()}
             >
-              {displayList.map((item, idx) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setActiveIndex(idx)}
-                  className={`shrink-0 w-14 h-10 rounded-lg overflow-hidden border-2 transition-all ${
-                    idx === safeIdx ? 'border-white opacity-100' : 'border-transparent opacity-50 hover:opacity-90'
-                  }`}
-                >
-                  <img src={item.url} alt={item.name} className="w-full h-full object-cover" />
-                </button>
-              ))}
+              <div className="min-w-0">
+                <p className="text-sm font-medium truncate">{propertyName}</p>
+                <p className="text-xs text-white/65 font-mono tabular-nums">
+                  {safeIdx + 1} of {displayList.length}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLightboxOpen(false)}
+                aria-label="Close full-screen viewer"
+                className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition-colors"
+              >
+                <X className="w-5 h-5" />
+              </button>
             </div>
-          )}
-        </div>
-      )}
+
+            <div
+              className="relative flex-1 flex items-center justify-center my-4 min-h-0"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <img
+                src={current.url}
+                alt={current.name}
+                className="max-h-full max-w-full rounded-xl object-contain shadow-2xl"
+              />
+              {displayList.length > 1 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setActiveIndex((prev) => (prev - 1 + displayList.length) % displayList.length)
+                    }
+                    aria-label="Previous photo"
+                    className="absolute left-2 sm:left-4 w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center transition-colors backdrop-blur-md"
+                  >
+                    <ChevronLeft className="w-5 h-5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveIndex((prev) => (prev + 1) % displayList.length)}
+                    aria-label="Next photo"
+                    className="absolute right-2 sm:right-4 w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center transition-colors backdrop-blur-md"
+                  >
+                    <ChevronRight className="w-5 h-5" />
+                  </button>
+                </>
+              )}
+            </div>
+
+            {displayList.length > 1 && (
+              <div
+                className="flex items-center justify-center gap-2 overflow-x-auto pb-1"
+                onClick={(e) => e.stopPropagation()}
+              >
+                {displayList.map((item, idx) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setActiveIndex(idx)}
+                    className={`shrink-0 w-14 h-10 rounded-lg overflow-hidden border-2 transition-all ${
+                      idx === safeIdx ? 'border-white opacity-100' : 'border-transparent opacity-50 hover:opacity-90'
+                    }`}
+                  >
+                    <img src={item.url} alt={item.name} className="w-full h-full object-cover" />
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>,
+          document.body
+        )}
     </div>
   );
 };

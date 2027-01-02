@@ -51,6 +51,7 @@ interface AppShellProps {
   onPrimaryAction: () => void;
   primaryActionLabel: string;
   onSignIn: () => void;
+  hideMobileDock?: boolean;
   children: React.ReactNode;
 }
 
@@ -162,6 +163,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   onPrimaryAction,
   primaryActionLabel,
   onSignIn,
+  hideMobileDock = false,
   children,
 }) => {
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
@@ -274,13 +276,31 @@ export const AppShell: React.FC<AppShellProps> = ({
   const showHeaderAction =
     !['portfolio', 'leads', 'transactions', 'chatbots', 'team', 'inbox', 'website'].includes(route);
 
+  const isChatRoute = route === 'chat';
+
   return (
-    <div className="min-h-dvh est-ambient-bg text-[#141413] p-0 sm:p-4 lg:p-6">
+    <div
+      className={`${
+        isChatRoute
+          ? 'h-dvh overflow-hidden flex flex-col'
+          : 'min-h-dvh'
+      } est-ambient-bg text-[#141413] p-0 sm:p-4 lg:p-6`}
+    >
       {/* Spacious Centered Frosted-Glass Master Workspace */}
-      <div className="mx-auto max-w-[1440px] min-h-[calc(100dvh-0rem)] sm:min-h-[calc(100dvh-2rem)] lg:min-h-[calc(100dvh-3rem)] glass-shell rounded-none sm:rounded-[28px] flex flex-col">
+      <div
+        className={`mx-auto w-full max-w-[1440px] ${
+          isChatRoute
+            ? 'flex-1 min-h-0 overflow-hidden'
+            : 'min-h-[calc(100dvh-0rem)] sm:min-h-[calc(100dvh-2rem)] lg:min-h-[calc(100dvh-3rem)]'
+        } glass-shell rounded-none sm:rounded-[28px] flex flex-col`}
+      >
         {/* Top Horizontal Glass Navigation Bar */}
-        <header className="sticky top-0 sm:top-4 z-30 px-3 sm:px-6 lg:px-8 pt-3 sm:pt-5 pb-3">
-          <div className="glass-nav rounded-full px-3 sm:px-4 h-14 flex items-center justify-between gap-2 sm:gap-4">
+        <header
+          className={`${
+            isChatRoute ? 'relative shrink-0' : 'sticky top-0 sm:top-4'
+          } z-30 px-3 sm:px-6 lg:px-8 pt-[max(0.625rem,env(safe-area-inset-top))] sm:pt-5 pb-2.5 sm:pb-3`}
+        >
+          <div className="glass-nav rounded-full px-3 sm:px-4 h-13 sm:h-14 flex items-center justify-between gap-2 sm:gap-4">
             {/* Left: ESTSETUP Brand */}
             <div className="flex items-center gap-2.5 min-w-0 shrink-0">
               <button
@@ -668,8 +688,10 @@ export const AppShell: React.FC<AppShellProps> = ({
 
         {/* Main Workspace Body */}
         <main
-          className={`flex-1 w-full px-4 sm:px-6 lg:px-8 pt-2 sm:pt-3 ${
-            route === 'chat' ? 'pb-24 lg:pb-8 flex flex-col' : 'pb-28 lg:pb-10'
+          className={`flex-1 w-full px-3.5 sm:px-6 lg:px-8 pt-1.5 sm:pt-3 ${
+            isChatRoute
+              ? 'min-h-0 overflow-hidden pb-2.5 sm:pb-4 lg:pb-6 flex flex-col'
+              : 'pb-[calc(6.5rem+env(safe-area-inset-bottom))] lg:pb-10'
           }`}
         >
           {children}
@@ -679,7 +701,7 @@ export const AppShell: React.FC<AppShellProps> = ({
       {/* Global Search Palette (Cmd/Ctrl+K) */}
       {searchOpen && (
         <div
-          className="fixed inset-0 z-50 bg-[#141413]/40 backdrop-blur-[4px] flex items-start justify-center pt-[10vh] p-4"
+          className="fixed inset-0 z-[70] bg-[#141413]/40 backdrop-blur-[4px] flex items-start justify-center pt-[10vh] p-4"
           role="dialog"
           aria-modal="true"
           aria-label="Search workspace"
@@ -780,12 +802,19 @@ export const AppShell: React.FC<AppShellProps> = ({
         </div>
       )}
 
-      {/* Mobile Frosted Floating Bottom Dock */}
-      <div className="lg:hidden fixed inset-x-3 bottom-safe-dock z-30 pointer-events-none flex justify-center">
-        <nav
-          className="pointer-events-auto w-full max-w-md glass-dock rounded-full px-2 py-1.5 grid grid-cols-5 items-center"
-          aria-label="Mobile navigation"
+      {/* Mobile Frosted Bottom Dock (in-flow on chat route to prevent composer clash; hidden while typing) */}
+      {!hideMobileDock && (
+        <div
+          className={
+            isChatRoute
+              ? 'lg:hidden shrink-0 px-3 pt-1 pb-[max(0.625rem,env(safe-area-inset-bottom))] flex justify-center bg-transparent z-30'
+              : 'lg:hidden fixed inset-x-3 bottom-safe-dock z-30 pointer-events-none flex justify-center'
+          }
         >
+          <nav
+            className="pointer-events-auto w-full max-w-md glass-dock rounded-full px-2 py-1.5 grid grid-cols-5 items-center"
+            aria-label="Mobile navigation"
+          >
           <button
             type="button"
             onClick={() => navigateClean('home')}
@@ -854,11 +883,12 @@ export const AppShell: React.FC<AppShellProps> = ({
           </button>
         </nav>
       </div>
+      )}
 
       {/* Mobile Secondary Navigation Sheet */}
       {mobileDrawerOpen && (
         <div
-          className="lg:hidden fixed inset-0 z-50 bg-[#141413]/45 backdrop-blur-xs flex items-end"
+          className="lg:hidden fixed inset-0 z-[70] bg-[#141413]/45 backdrop-blur-xs flex items-end"
           role="dialog"
           aria-modal="true"
           aria-label="All workspace sections"

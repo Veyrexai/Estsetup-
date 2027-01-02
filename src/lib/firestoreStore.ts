@@ -7,6 +7,7 @@ import {
   limit,
   orderBy,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   Timestamp,
@@ -14,7 +15,7 @@ import {
   where,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from './firebase';
-import { getMonthKey } from './businessLogic';
+import { derivePaymentStatus, getMonthKey, validatePaymentAmount, validateStatusTransition } from './businessLogic';
 import {
   createDefaultCarePreferences,
   createDefaultOnboardingState,
@@ -1110,6 +1111,243 @@ export async function saveNewTransaction(
     return { id, ownerId: orgId, ...draft, createdAt: new Date().toISOString() };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+/**
+ * Atomically marks a property as Sold (preventing accidental re-sale of already-Sold listings)
+ * and records the corresponding transaction document inside a single Firestore transaction.
+ * Revenue is NEVER fabricated: a Completed transaction is written only for actual collected payment;
+ * unpaid sales record a Pending ledger entry for contract tracking.
+ */
+export async function recordPropertySaleAtomic(params: {
+  uid: string;
+  propertyId: string;
+  salePrice: number;
+  collectedPayment: number;
+  clientName?: string;
+  paymentMethod?: FinancialTransaction['paymentMethod'];
+  referenceCode?: string;
+  notes?: string;
+  idempotencyKey: string;
+  soldMonth?: string;
+}): Promise<{
+  propertyPatch: {
+    status: 'Sold';
+    price: number;
+    paidAmount: number;
+    paymentStatus: Property['paymentStatus'];
+    soldMonth: string;
+    clientName: string;
+  };
+  transaction: FinancialTransaction | null;
+}> {
+  const safePropId = sanitizeId(params.propertyId);
+  const safeTxId = sanitizeId(`tx_sale_${safePropId}_${Date.now()}`);
+  const propRef = doc(db, 'organizations', params.uid, 'properties', safePropId);
+  const txRef = doc(db, 'organizations', params.uid, 'transactions', safeTxId);
+  const nowIso = new Date().toISOString();
+  const soldMonth = (params.soldMonth || getMonthKey()).slice(0, 7);
+
+  try {
+    return await runTransaction(db, async (trx) => {
+      const snap = await trx.get(propRef);
+      if (!snap.exists()) {
+        throw new Error('Target property not found in your portfolio.');
+      }
+      const data = snap.data();
+      const existingStatus = data.status as Property['status'];
+      const transition = validateStatusTransition(existingStatus, 'Sold');
+      if (!transition.ok) {
+        throw new Error(transition.error || 'Invalid property status transition.');
+      }
+
+      const existingPaid = Math.max(0, Number(data.paidAmount ?? 0));
+      const salePrice = Math.max(0, Number(params.salePrice));
+      const additionalPayment = Math.max(0, Number(params.collectedPayment));
+      const paymentCheck = validatePaymentAmount({
+        amount: additionalPayment,
+        price: salePrice,
+        alreadyPaid: existingPaid,
+        allowZero: true,
+      });
+      if (!paymentCheck.ok) {
+        throw new Error(paymentCheck.error || 'Invalid sale payment amount.');
+      }
+
+      const nextPaid = existingPaid + additionalPayment;
+      const paymentStatus = derivePaymentStatus(salePrice, nextPaid);
+      const clientName = (params.clientName || String(data.clientName ?? 'Buyer')).slice(0, 120);
+
+      trx.update(propRef, {
+        status: 'Sold',
+        price: salePrice,
+        paidAmount: nextPaid,
+        paymentStatus,
+        soldMonth,
+        clientName,
+        updatedAt: serverTimestamp(),
+      });
+
+      const txStatus: FinancialTransaction['status'] =
+        additionalPayment > 0 ? 'Completed' : nextPaid > 0 ? 'Pending' : 'Pending';
+      const txAmount = additionalPayment > 0 ? additionalPayment : Math.max(0, salePrice - nextPaid);
+
+      let createdTx: FinancialTransaction | null = null;
+      if (txAmount > 0) {
+        const txRecord = {
+          ownerId: params.uid,
+          propertyId: safePropId,
+          propertyName: String(data.name ?? '').slice(0, 120),
+          type: 'Sale' as const,
+          status: txStatus,
+          amount: txAmount,
+          partyName: clientName,
+          paymentMethod: params.paymentMethod ?? 'Wire',
+          referenceCode: (params.referenceCode || '').slice(0, 64),
+          notes: (params.notes || `Sale recorded atomically (${paymentStatus}).`).slice(0, 800),
+          idempotencyKey: params.idempotencyKey.slice(0, 128),
+          occurredAt: Timestamp.now(),
+          createdAt: serverTimestamp(),
+        };
+        trx.set(txRef, txRecord);
+        createdTx = {
+          id: safeTxId,
+          ownerId: params.uid,
+          propertyId: safePropId,
+          propertyName: txRecord.propertyName,
+          type: 'Sale',
+          status: txStatus,
+          amount: txAmount,
+          partyName: clientName,
+          paymentMethod: txRecord.paymentMethod,
+          referenceCode: txRecord.referenceCode,
+          notes: txRecord.notes,
+          idempotencyKey: txRecord.idempotencyKey,
+          occurredAt: nowIso,
+          createdAt: nowIso,
+        };
+      }
+
+      return {
+        propertyPatch: {
+          status: 'Sold',
+          price: salePrice,
+          paidAmount: nextPaid,
+          paymentStatus,
+          soldMonth,
+          clientName,
+        },
+        transaction: createdTx,
+      };
+    });
+  } catch (error) {
+    if (error instanceof Error && !error.message.includes('permission-denied')) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.WRITE, `organizations/${params.uid}/properties/${safePropId}`);
+  }
+}
+
+/**
+ * Atomically records a validated payment against a property and writes the Completed transaction.
+ */
+export async function recordPropertyPaymentAtomic(params: {
+  uid: string;
+  propertyId: string;
+  amount: number;
+  transactionType: FinancialTransaction['type'];
+  clientName?: string;
+  paymentMethod?: FinancialTransaction['paymentMethod'];
+  referenceCode?: string;
+  notes?: string;
+  idempotencyKey: string;
+}): Promise<{
+  paidAmount: number;
+  paymentStatus: Property['paymentStatus'];
+  clientName: string;
+  transaction: FinancialTransaction;
+}> {
+  const safePropId = sanitizeId(params.propertyId);
+  const safeTxId = sanitizeId(`tx_pay_${safePropId}_${Date.now()}`);
+  const propRef = doc(db, 'organizations', params.uid, 'properties', safePropId);
+  const txRef = doc(db, 'organizations', params.uid, 'transactions', safeTxId);
+  const nowIso = new Date().toISOString();
+
+  try {
+    return await runTransaction(db, async (trx) => {
+      const snap = await trx.get(propRef);
+      if (!snap.exists()) {
+        throw new Error('Target property not found in your portfolio.');
+      }
+      const data = snap.data();
+      const price = Math.max(0, Number(data.price ?? 0));
+      const existingPaid = Math.max(0, Number(data.paidAmount ?? 0));
+      const check = validatePaymentAmount({
+        amount: Number(params.amount),
+        price,
+        alreadyPaid: existingPaid,
+        allowZero: false,
+      });
+      if (!check.ok) {
+        throw new Error(check.error || 'Invalid payment amount.');
+      }
+
+      const nextPaid = existingPaid + Number(params.amount);
+      const paymentStatus = derivePaymentStatus(price, nextPaid);
+      const clientName = (params.clientName || String(data.clientName ?? 'Client')).slice(0, 120);
+
+      trx.update(propRef, {
+        paidAmount: nextPaid,
+        paymentStatus,
+        clientName,
+        updatedAt: serverTimestamp(),
+      });
+
+      const txRecord = {
+        ownerId: params.uid,
+        propertyId: safePropId,
+        propertyName: String(data.name ?? '').slice(0, 120),
+        type: params.transactionType,
+        status: 'Completed' as const,
+        amount: Number(params.amount),
+        partyName: clientName,
+        paymentMethod: params.paymentMethod ?? 'Bank Transfer',
+        referenceCode: (params.referenceCode || '').slice(0, 64),
+        notes: (params.notes || 'Payment recorded atomically.').slice(0, 800),
+        idempotencyKey: params.idempotencyKey.slice(0, 128),
+        occurredAt: Timestamp.now(),
+        createdAt: serverTimestamp(),
+      };
+      trx.set(txRef, txRecord);
+
+      return {
+        paidAmount: nextPaid,
+        paymentStatus,
+        clientName,
+        transaction: {
+          id: safeTxId,
+          ownerId: params.uid,
+          propertyId: safePropId,
+          propertyName: txRecord.propertyName,
+          type: params.transactionType,
+          status: 'Completed',
+          amount: Number(params.amount),
+          partyName: clientName,
+          paymentMethod: txRecord.paymentMethod,
+          referenceCode: txRecord.referenceCode,
+          notes: txRecord.notes,
+          idempotencyKey: txRecord.idempotencyKey,
+          occurredAt: nowIso,
+          createdAt: nowIso,
+        },
+      };
+    });
+  } catch (error) {
+    if (error instanceof Error && !error.message.includes('permission-denied')) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.WRITE, `organizations/${params.uid}/properties/${safePropId}`);
   }
 }
 

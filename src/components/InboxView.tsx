@@ -134,6 +134,12 @@ export const InboxView: React.FC<InboxViewProps> = ({
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
   const loadInbox = useCallback(async () => {
+    if (!auth.currentUser) {
+      setThreads([]);
+      setError('Sign in to access your private Customer Inbox.');
+      setLoading(false);
+      return;
+    }
     setError('');
     try {
       const headers = await authHeaders();
@@ -153,6 +159,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
 
   useEffect(() => {
     loadInbox();
+    if (!auth.currentUser) return;
     const timer = window.setInterval(loadInbox, 15_000);
     return () => window.clearInterval(timer);
   }, [loadInbox]);

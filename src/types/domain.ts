@@ -592,10 +592,13 @@ export interface UsageMetric {
 export interface AIStatusResponse {
   groqConfigured: boolean;
   openRouterConfigured: boolean;
-  groqModel: string;
-  openRouterModel: string;
+  groqModel: string | null;
+  openRouterModel: string | null;
+  modelConfigured?: boolean;
+  toolCallingSupported?: boolean;
+  configError?: string | null;
   activeProvider: 'groq' | 'openrouter' | 'none';
-  supabaseConfigured: boolean;
+  supabaseConfigured?: boolean;
   message: string;
 }
 

@@ -18,6 +18,8 @@ import {
   patchLead,
   patchMember,
   patchProperty,
+  recordPropertyPaymentAtomic,
+  recordPropertySaleAtomic,
   removeChatThread,
   removeLeadDoc,
   removeMemberDoc,
@@ -46,7 +48,13 @@ import {
   idbSavePropertyImages,
   normalizeCoverImages,
 } from '../lib/imageUtils';
-import { derivePaymentStatus, formatCurrency, getMonthKey } from '../lib/businessLogic';
+import {
+  derivePaymentStatus,
+  formatCurrency,
+  getMonthKey,
+  validatePaymentAmount,
+  validateStatusTransition,
+} from '../lib/businessLogic';
 import { parseLocalBusinessCommand } from '../lib/commandEngine';
 import {
   createDefaultCarePreferences,
@@ -314,8 +322,11 @@ export function useWorkspace() {
         setAiStatus({
           groqConfigured: false,
           openRouterConfigured: false,
-          groqModel: 'llama-3.3-70b-versatile',
-          openRouterModel: 'meta-llama/llama-3.3-70b-instruct',
+          groqModel: null,
+          openRouterModel: null,
+          modelConfigured: false,
+          toolCallingSupported: false,
+          configError: 'Unable to reach AI configuration endpoint.',
           activeProvider: 'none',
           supabaseConfigured: false,
           message: 'Unable to reach AI configuration endpoint.',
@@ -405,7 +416,21 @@ export function useWorkspace() {
         setMessages(
           msgs.length > 0
             ? msgs.map((m) => ({ ...m, conversationId: m.conversationId || resolvedThreads[0].id }))
-            : createSeedMessages(user.uid).map((m) => ({ ...m, conversationId: resolvedThreads[0].id }))
+            : [
+                {
+                  id: `welcome-${user.uid}`,
+                  ownerId: user.uid,
+                  conversationId: resolvedThreads[0].id,
+                  role: 'assistant',
+                  content:
+                    'Welcome to your ESTSETUP AI Assistant. Ask about your verified property listings, buyer leads, sales contract values, or collected payments. Any database changes require your confirmation before saving.',
+                  provider: 'system',
+                  model: 'estsetup-core',
+                  intent: 'welcome',
+                  status: 'sent',
+                  createdAt: new Date().toISOString(),
+                },
+              ]
         );
         setAuditLogs(logs);
         setUsage(usageDoc);
@@ -457,8 +482,9 @@ export function useWorkspace() {
   // Keep server's public widget & branded property website projections synced (strictly public-safe fields only!)
   useEffect(() => {
     if (!authReady || loading) return;
+    if (workspaceMode !== 'cloud' || !firebaseUser) return;
     const timer = window.setTimeout(() => {
-      const isCloudAuthed = workspaceMode === 'cloud' && Boolean(firebaseUser);
+      const isCloudAuthed = true;
       for (const bot of websiteBots) {
         if (!isCloudAuthed && !DEMO_WIDGET_IDS.has(bot.widgetId)) {
           continue;
@@ -847,6 +873,18 @@ export function useWorkspace() {
       const nextPrice = patch.price ?? existing.price;
       const nextPaid = patch.paidAmount ?? existing.paidAmount;
       const nextStatus = patch.status ?? existing.status;
+
+      if (!Number.isFinite(nextPrice) || nextPrice < 0) {
+        throw new Error('Property price must be a valid non-negative number.');
+      }
+      if (!Number.isFinite(nextPaid) || nextPaid < 0) {
+        throw new Error('Paid amount must be a valid non-negative number.');
+      }
+      const transition = validateStatusTransition(existing.status, nextStatus);
+      if (!transition.ok && auditAction !== 'payment_recorded') {
+        throw new Error(transition.error || 'Invalid property status transition.');
+      }
+
       const computedPaymentStatus = patch.paymentStatus ?? derivePaymentStatus(nextPrice, nextPaid);
       const nextSoldMonth =
         nextStatus === 'Sold' ? patch.soldMonth || existing.soldMonth || getMonthKey() : '';
@@ -880,29 +918,38 @@ export function useWorkspace() {
         amount: auditAmount,
       });
 
-      // Keep Sales ledger automatically in sync if a listing transitions to Sold manually
+      // Keep Sales ledger accurate if a listing transitions to Sold manually:
+      // record Completed ONLY for actual collected cash delta, otherwise Pending for contract tracking.
       if (
         existing.status !== 'Sold' &&
         nextStatus === 'Sold' &&
         auditAction === 'property_updated' &&
-        !transactions.some((t) => t.propertyId === id && t.type === 'Sale' && t.status === 'Completed')
+        !transactions.some((t) => t.propertyId === id && t.type === 'Sale' && t.status !== 'Cancelled')
       ) {
-        await recordTransaction(
-          {
-            propertyId: id,
-            propertyName: patch.name ?? existing.name,
-            type: 'Sale',
-            status: 'Completed',
-            amount: nextPrice,
-            partyName: patch.clientName ?? existing.clientName ?? 'Buyer',
-            paymentMethod: 'Wire',
-            referenceCode: '',
-            notes: `Recorded automatically when ${patch.name ?? existing.name} was marked Sold.`,
-            idempotencyKey: `manual_sale_${id}_${nextSoldMonth || getMonthKey()}`,
-            occurredAt: new Date().toISOString(),
-          },
-          actor
-        );
+        const collectedDelta = Math.max(0, nextPaid - existing.paidAmount);
+        const isPaid = collectedDelta > 0 || (nextPrice > 0 && nextPaid >= nextPrice);
+        const ledgerAmount = collectedDelta > 0 ? collectedDelta : Math.max(0, nextPrice - nextPaid);
+        if (ledgerAmount > 0) {
+          await recordTransaction(
+            {
+              propertyId: id,
+              propertyName: patch.name ?? existing.name,
+              type: 'Sale',
+              status: collectedDelta > 0 ? 'Completed' : isPaid ? 'Completed' : 'Pending',
+              amount: ledgerAmount,
+              partyName: patch.clientName ?? existing.clientName ?? 'Buyer',
+              paymentMethod: 'Wire',
+              referenceCode: '',
+              notes:
+                collectedDelta > 0
+                  ? `Recorded collected sale payment when ${patch.name ?? existing.name} was marked Sold.`
+                  : `Sale contract recorded as Pending until payment is collected.`,
+              idempotencyKey: `manual_sale_${id}_${nextSoldMonth || getMonthKey()}`,
+              occurredAt: new Date().toISOString(),
+            },
+            actor
+          );
+        }
       }
     },
     [properties, transactions, workspaceMode, firebaseUser, organization.currency, recordAudit, savePropertyImages, recordTransaction]
@@ -1565,39 +1612,97 @@ export function useWorkspace() {
           if (!op.propertyId) throw new Error('Missing target property.');
           const prop = properties.find((p) => p.id === op.propertyId);
           if (!prop) throw new Error('Target property not found in portfolio.');
+          const transition = validateStatusTransition(prop.status, 'Sold');
+          if (!transition.ok) throw new Error(transition.error || 'Property is already Sold.');
+
           const salePrice = op.price ?? prop.price;
-          const paid = op.paymentStatus === 'Fully Paid' ? salePrice : op.paymentAmount ?? prop.paidAmount;
-          const paymentStatus = op.paymentStatus ?? derivePaymentStatus(salePrice, paid);
+          const additionalPayment =
+            op.paymentStatus === 'Fully Paid'
+              ? Math.max(0, salePrice - prop.paidAmount)
+              : typeof op.paymentAmount === 'number'
+                ? Math.max(0, op.paymentAmount)
+                : 0;
+          const paymentCheck = validatePaymentAmount({
+            amount: additionalPayment,
+            price: salePrice,
+            alreadyPaid: prop.paidAmount,
+            allowZero: true,
+          });
+          if (!paymentCheck.ok) throw new Error(paymentCheck.error || 'Invalid sale payment amount.');
+
+          const soldMonth = getMonthKey();
+          if (workspaceMode === 'cloud' && firebaseUser) {
+            const res = await recordPropertySaleAtomic({
+              uid: firebaseUser.uid,
+              propertyId: prop.id,
+              salePrice,
+              collectedPayment: additionalPayment,
+              clientName: op.clientName || prop.clientName || 'Buyer',
+              paymentMethod: op.paymentMethod || 'Wire',
+              referenceCode: op.referenceCode || '',
+              notes: `Marked Sold via assistant (${additionalPayment > 0 ? 'payment collected' : 'awaiting payment'}).`,
+              idempotencyKey: idemKey,
+              soldMonth,
+            });
+            const now = new Date().toISOString();
+            setProperties((prev) =>
+              prev.map((p) => (p.id === prop.id ? { ...p, ...res.propertyPatch, updatedAt: now } : p))
+            );
+            if (res.transaction) {
+              setTransactions((prev) => [res.transaction!, ...prev]);
+            }
+            await recordAudit({
+              actor,
+              action: 'sale_completed',
+              entityType: 'property',
+              entityId: prop.id,
+              entityName: prop.name,
+              summary: `Marked ${prop.name} as Sold (${formatCurrency(salePrice, organization.currency)}, ${res.propertyPatch.paymentStatus}).`,
+              amount: additionalPayment,
+            });
+            return `${prop.name} has been marked as SOLD. Sale value: ${formatCurrency(salePrice, organization.currency)}. Payment status: ${res.propertyPatch.paymentStatus}.`;
+          }
+
+          const nextPaid = prop.paidAmount + additionalPayment;
+          const paymentStatus = op.paymentStatus ?? derivePaymentStatus(salePrice, nextPaid);
           await updateProperty(
             prop.id,
-            { status: 'Sold', price: salePrice, paidAmount: paid, paymentStatus, soldMonth: getMonthKey() },
+            { status: 'Sold', price: salePrice, paidAmount: nextPaid, paymentStatus, soldMonth },
             actor,
             'sale_completed',
             `Marked ${prop.name} as Sold (${formatCurrency(salePrice, organization.currency)}, ${paymentStatus}).`,
-            salePrice
+            additionalPayment
           );
-          await recordTransaction(
-            {
-              propertyId: prop.id,
-              propertyName: prop.name,
-              type: 'Sale',
-              status: 'Completed',
-              amount: salePrice,
-              partyName: op.clientName || prop.clientName || 'Buyer',
-              paymentMethod: op.paymentMethod || 'Wire',
-              referenceCode: op.referenceCode || '',
-              notes: `Recorded automatically when ${prop.name} was marked Sold via AI.`,
-              idempotencyKey: idemKey,
-              occurredAt: new Date().toISOString(),
-            },
-            actor
-          );
-          return `${prop.name} has been marked as SOLD and recorded in Transactions. Sale price: ${formatCurrency(salePrice, organization.currency)}. Payment status: ${paymentStatus}.`;
+          const txAmount = additionalPayment > 0 ? additionalPayment : Math.max(0, salePrice - nextPaid);
+          if (txAmount > 0) {
+            await recordTransaction(
+              {
+                propertyId: prop.id,
+                propertyName: prop.name,
+                type: 'Sale',
+                status: additionalPayment > 0 ? 'Completed' : 'Pending',
+                amount: txAmount,
+                partyName: op.clientName || prop.clientName || 'Buyer',
+                paymentMethod: op.paymentMethod || 'Wire',
+                referenceCode: op.referenceCode || '',
+                notes:
+                  additionalPayment > 0
+                    ? `Collected payment recorded when ${prop.name} was marked Sold.`
+                    : `Pending sale contract balance recorded until payment is collected.`,
+                idempotencyKey: idemKey,
+                occurredAt: new Date().toISOString(),
+              },
+              actor
+            );
+          }
+          return `${prop.name} has been marked as SOLD. Sale value: ${formatCurrency(salePrice, organization.currency)}. Payment status: ${paymentStatus}.`;
         }
         case 'mark_reserved': {
           if (!op.propertyId) throw new Error('Missing target property.');
           const prop = properties.find((p) => p.id === op.propertyId);
           if (!prop) throw new Error('Target property not found.');
+          const transition = validateStatusTransition(prop.status, 'Reserved');
+          if (!transition.ok) throw new Error(transition.error || 'Cannot reserve a Sold property.');
           await updateProperty(prop.id, { status: 'Reserved' }, actor, 'status_changed', `Marked ${prop.name} as Reserved.`);
           return `${prop.name} (#${prop.code}) has been marked as RESERVED.`;
         }
@@ -1605,11 +1710,15 @@ export function useWorkspace() {
           if (!op.propertyId) throw new Error('Missing target property.');
           const prop = properties.find((p) => p.id === op.propertyId);
           if (!prop) throw new Error('Target property not found.');
+          const transition = validateStatusTransition(prop.status, 'Available');
+          if (!transition.ok) throw new Error(transition.error || 'Cannot revert a Sold property automatically.');
           await updateProperty(prop.id, { status: 'Available' }, actor, 'status_changed', `Marked ${prop.name} as Available.`);
           return `${prop.name} (#${prop.code}) is now marked as AVAILABLE.`;
         }
         case 'update_price': {
-          if (!op.propertyId || typeof op.price !== 'number') throw new Error('Invalid price update.');
+          if (!op.propertyId || typeof op.price !== 'number' || !Number.isFinite(op.price) || op.price < 0) {
+            throw new Error('Invalid price update.');
+          }
           const prop = properties.find((p) => p.id === op.propertyId);
           if (!prop) throw new Error('Target property not found.');
           await updateProperty(
@@ -1626,6 +1735,47 @@ export function useWorkspace() {
           if (!op.propertyId || typeof op.paymentAmount !== 'number') throw new Error('Invalid payment.');
           const prop = properties.find((p) => p.id === op.propertyId);
           if (!prop) throw new Error('Target property not found.');
+          const payCheck = validatePaymentAmount({
+            amount: op.paymentAmount,
+            price: prop.price,
+            alreadyPaid: prop.paidAmount,
+            allowZero: false,
+          });
+          if (!payCheck.ok) throw new Error(payCheck.error || 'Invalid payment amount.');
+
+          if (workspaceMode === 'cloud' && firebaseUser) {
+            const res = await recordPropertyPaymentAtomic({
+              uid: firebaseUser.uid,
+              propertyId: prop.id,
+              amount: op.paymentAmount,
+              transactionType: op.transactionType || 'Installment Payment',
+              clientName: op.clientName ?? prop.clientName,
+              paymentMethod: op.paymentMethod || 'Bank Transfer',
+              referenceCode: op.referenceCode || '',
+              notes: 'Payment recorded via AI chat.',
+              idempotencyKey: idemKey,
+            });
+            const now = new Date().toISOString();
+            setProperties((prev) =>
+              prev.map((p) =>
+                p.id === prop.id
+                  ? { ...p, paidAmount: res.paidAmount, paymentStatus: res.paymentStatus, clientName: res.clientName, updatedAt: now }
+                  : p
+              )
+            );
+            setTransactions((prev) => [res.transaction, ...prev]);
+            await recordAudit({
+              actor,
+              action: 'payment_recorded',
+              entityType: 'payment',
+              entityId: prop.id,
+              entityName: prop.name,
+              summary: `Recorded ${formatCurrency(op.paymentAmount, organization.currency)} payment for ${prop.name}${op.clientName ? ` from ${op.clientName}` : ''}.`,
+              amount: op.paymentAmount,
+            });
+            return `Payment recorded: ${formatCurrency(op.paymentAmount, organization.currency)} applied to ${prop.name}. Total collected: ${formatCurrency(res.paidAmount, organization.currency)} (${res.paymentStatus}).`;
+          }
+
           const newPaid = prop.paidAmount + op.paymentAmount;
           const paymentStatus = derivePaymentStatus(prop.price, newPaid);
           await updateProperty(
@@ -1652,7 +1802,7 @@ export function useWorkspace() {
             },
             actor
           );
-          return `Payment recorded: ${formatCurrency(op.paymentAmount, organization.currency)} applied to ${prop.name} and logged in Transactions. Total paid: ${formatCurrency(newPaid, organization.currency)} (${paymentStatus}).`;
+          return `Payment recorded: ${formatCurrency(op.paymentAmount, organization.currency)} applied to ${prop.name} and logged in Transactions. Total collected: ${formatCurrency(newPaid, organization.currency)} (${paymentStatus}).`;
         }
         case 'record_transaction': {
           const amount = op.paymentAmount ?? op.price ?? 0;
@@ -1895,6 +2045,7 @@ export function useWorkspace() {
         const res = await optionalAuthFetch('/api/ai/chat', {
           method: 'POST',
           body: JSON.stringify({
+            orgId: organization.id,
             message: trimmed,
             idempotencyKey: `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
             currency: organization.currency,
@@ -1909,6 +2060,20 @@ export function useWorkspace() {
 
         const data = await res.json();
         if (!res.ok) {
+          if (res.status === 401) {
+            await appendMessage({
+              conversationId: convId,
+              role: 'assistant',
+              content:
+                'Sign in to use the live AI business assistant with your real workspace data, or toggle "Use local preview mode" above to try commands offline.',
+              provider: 'system',
+              model: 'auth-check',
+              intent: 'auth_required',
+              status: 'error',
+              retryPrompt: trimmed,
+            });
+            return { ok: false, error: data?.error || 'Authentication required.' };
+          }
           if (data?.code === 'MISSING_API_KEYS') {
             await appendMessage({
               conversationId: convId,
@@ -2034,7 +2199,7 @@ export function useWorkspace() {
   );
 
   const refreshCareRecords = useCallback(async () => {
-    if (!authReady) return;
+    if (!authReady || !firebaseUser) return;
     const orgQuery = encodeURIComponent(organization.id);
     try {
       const [consRes, caseRes] = await Promise.all([
@@ -2056,16 +2221,16 @@ export function useWorkspace() {
     } catch {
       // Offline resilient
     }
-  }, [authReady, organization.id]);
+  }, [authReady, firebaseUser, organization.id]);
 
   useEffect(() => {
-    if (!authReady || loading) return;
+    if (!authReady || loading || !firebaseUser) return;
     void refreshCareRecords();
-  }, [authReady, loading, refreshCareRecords]);
+  }, [authReady, loading, firebaseUser, refreshCareRecords]);
 
   // Debounced lightweight health snapshot sync for Customer Success monitoring (respects opt-out)
   useEffect(() => {
-    if (!authReady || loading) return;
+    if (!authReady || loading || !firebaseUser) return;
     const carePrefs = organization.carePreferences ?? createDefaultCarePreferences();
     if (!carePrefs.enableHealthMonitoring) return;
 

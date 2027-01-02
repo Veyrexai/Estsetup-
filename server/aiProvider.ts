@@ -9,6 +9,14 @@ import type {
   PublicWidgetSnapshot,
   StructuredToolName,
 } from '../src/types/domain.ts';
+import {
+  detectReadToolCall,
+  executeAuthorizedAiTool,
+  scopeContextToTenant,
+  verifyAndGroundAiResponse,
+  type AiToolExecutionResult,
+  type GroundingMetadata,
+} from './aiTools.ts';
 
 // Strictly defined structured tool names for the Internal Business Assistant
 export const INTERNAL_TOOL_NAMES: StructuredToolName[] = [
@@ -115,17 +123,27 @@ export const PublicWidgetAiResponseSchema = z.object({
   matchedPropertyIds: z.array(z.string().max(128)).max(6).optional(),
 });
 
+export const DEFAULT_GROQ_MODEL = 'openai/gpt-oss-20b';
+export const DEFAULT_OPENROUTER_MODEL = 'openrouter/free';
+
+const INVALID_MODEL_TOKENS = new Set(['undefined', 'null', 'nan', 'none']);
+
 export interface ProviderConfig {
   groqApiKey: string;
   groqModel: string;
   groqModelRaw: string;
+  groqModelConfigured: boolean;
   openRouterApiKey: string;
   openRouterModel: string;
+  openRouterModelConfigured: boolean;
+  configError: string | null;
 }
 
 export function normalizeGroqModelId(raw: string): string {
   const trimmed = (raw || '').trim();
-  if (!trimmed) return 'openai/gpt-oss-20b';
+  if (!trimmed || INVALID_MODEL_TOKENS.has(trimmed.toLowerCase()) || /\s/.test(trimmed)) {
+    return '';
+  }
   const lower = trimmed.toLowerCase();
   const aliasMap: Record<string, string> = {
     'gpt-oss-20b': 'openai/gpt-oss-20b',
@@ -134,6 +152,56 @@ export function normalizeGroqModelId(raw: string): string {
     'llama-4-maverick-17b-128e-instruct': 'meta-llama/llama-4-maverick-17b-128e-instruct',
   };
   return aliasMap[lower] || trimmed;
+}
+
+export function validateAiConfiguration(cfg = getProviderConfig()): {
+  ok: boolean;
+  activeProvider: 'groq' | 'openrouter' | 'none';
+  activeModel: string | null;
+  modelConfigured: boolean;
+  toolCallingSupported: boolean;
+  configError: string | null;
+  warnings: string[];
+} {
+  const warnings: string[] = [];
+  const groqConfigured = Boolean(cfg.groqApiKey);
+  const openRouterConfigured = Boolean(cfg.openRouterApiKey);
+  const activeProvider: 'groq' | 'openrouter' | 'none' = groqConfigured
+    ? 'groq'
+    : openRouterConfigured
+      ? 'openrouter'
+      : 'none';
+
+  if (groqConfigured && !cfg.groqModelConfigured) {
+    warnings.push('GROQ_MODEL is invalid or empty; falling back to no active Groq model until fixed.');
+  }
+  if (openRouterConfigured && !cfg.openRouterModelConfigured) {
+    warnings.push('OPENROUTER_MODEL is invalid or empty.');
+  }
+
+  const activeModel =
+    activeProvider === 'groq'
+      ? cfg.groqModel || null
+      : activeProvider === 'openrouter'
+        ? cfg.openRouterModel || null
+        : null;
+
+  const modelConfigured = Boolean(activeModel);
+  const configError =
+    cfg.configError ||
+    (activeProvider !== 'none' && !modelConfigured
+      ? 'AI provider model configuration is incomplete. Check GROQ_MODEL or OPENROUTER_MODEL.'
+      : null);
+
+  return {
+    ok: activeProvider !== 'none' && modelConfigured,
+    activeProvider,
+    activeModel,
+    modelConfigured,
+    toolCallingSupported: activeProvider !== 'none' && modelConfigured,
+    configError,
+    warnings,
+  };
 }
 
 const GROQ_FALLBACK_MODELS = [
@@ -200,14 +268,38 @@ export async function resolveGroqModelCandidates(cfg: ProviderConfig): Promise<s
 }
 
 export function getProviderConfig(): ProviderConfig {
-  const groqModelRaw = (process.env.GROQ_MODEL || 'openai/gpt-oss-20b').trim();
+  const envGroqModel = process.env.GROQ_MODEL;
+  const groqModelRaw = envGroqModel === undefined ? DEFAULT_GROQ_MODEL : envGroqModel.trim();
   const groqModel = normalizeGroqModelId(groqModelRaw);
+  const groqModelConfigured = Boolean(groqModel);
+
+  const envOrModel = process.env.OPENROUTER_MODEL;
+  const openRouterRaw = envOrModel === undefined ? DEFAULT_OPENROUTER_MODEL : envOrModel.trim();
+  const openRouterModel =
+    !openRouterRaw || INVALID_MODEL_TOKENS.has(openRouterRaw.toLowerCase()) || /\s/.test(openRouterRaw)
+      ? ''
+      : openRouterRaw;
+  const openRouterModelConfigured = Boolean(openRouterModel);
+
+  const groqApiKey = (process.env.GROQ_API_KEY || '').trim();
+  const openRouterApiKey = (process.env.OPENROUTER_API_KEY || '').trim();
+
+  let configError: string | null = null;
+  if (groqApiKey && !groqModelConfigured) {
+    configError = `Invalid GROQ_MODEL configuration ("${groqModelRaw || 'empty'}").`;
+  } else if (openRouterApiKey && !openRouterModelConfigured && !groqApiKey) {
+    configError = `Invalid OPENROUTER_MODEL configuration ("${openRouterRaw || 'empty'}").`;
+  }
+
   return {
-    groqApiKey: (process.env.GROQ_API_KEY || '').trim(),
+    groqApiKey,
     groqModel,
     groqModelRaw,
-    openRouterApiKey: (process.env.OPENROUTER_API_KEY || '').trim(),
-    openRouterModel: (process.env.OPENROUTER_MODEL || 'openrouter/free').trim(),
+    groqModelConfigured,
+    openRouterApiKey,
+    openRouterModel,
+    openRouterModelConfigured,
+    configError,
   };
 }
 
@@ -293,14 +385,20 @@ function buildInternalSystemPrompt(params: {
   leads: Lead[];
   transactions: FinancialTransaction[];
   currency: string;
+  toolResult?: AiToolExecutionResult | null;
 }): string {
   const now = new Date();
   const currentMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
   const availableProps = params.properties.filter((p) => p.status === 'Available');
+  const reservedProps = params.properties.filter((p) => p.status === 'Reserved');
   const soldProps = params.properties.filter((p) => p.status === 'Sold');
   const soldThisMonth = soldProps.filter((p) => p.soldMonth === currentMonth);
   const totalPortfolioValue = params.properties.reduce((sum, p) => sum + (Number(p.price) || 0), 0);
-  const monthlySalesTotal = soldThisMonth.reduce((sum, p) => sum + (Number(p.price) || 0), 0);
+  const monthlyContractValue = soldThisMonth.reduce((sum, p) => sum + (Number(p.price) || 0), 0);
+  const totalCollectedPayments = params.properties.reduce((sum, p) => sum + Math.max(0, Number(p.paidAmount) || 0), 0);
+  const outstandingReceivables = params.properties
+    .filter((p) => p.status !== 'Available' || p.paidAmount > 0)
+    .reduce((sum, p) => sum + Math.max(0, (Number(p.price) || 0) - (Number(p.paidAmount) || 0)), 0);
 
   const compactPortfolio = params.properties.slice(0, 60).map((p) => ({
     id: p.id,
@@ -312,6 +410,7 @@ function buildInternalSystemPrompt(params: {
     bathrooms: p.bathrooms ?? null,
     price: p.price,
     paidAmount: p.paidAmount,
+    balance: Math.max(0, (Number(p.price) || 0) - (Number(p.paidAmount) || 0)),
     status: p.status,
     paymentStatus: p.paymentStatus,
     clientName: p.clientName,
@@ -337,6 +436,10 @@ function buildInternalSystemPrompt(params: {
     partyName: t.partyName,
     occurredAt: t.occurredAt,
   }));
+
+  const toolSection = params.toolResult
+    ? `\nAUTHORITATIVE TOOL EXECUTION RESULT (highest priority — source of truth):\nTool: ${params.toolResult.toolName} (ok=${params.toolResult.ok}, matched=${params.toolResult.recordCount})\nSummary: ${params.toolResult.summary}\nData: ${JSON.stringify(params.toolResult.data)}\n`
+    : '';
 
   return `You are ESTSETUP Internal Business Manager AI, an executive operations assistant for real estate owners, admins, and agents.
 Never execute or output SQL. Return ONLY a valid JSON object matching this exact schema (no markdown fences, no extra prose):
@@ -374,23 +477,32 @@ Never execute or output SQL. Return ONLY a valid JSON object matching this exact
   }
 }
 
+GROUNDING & ACCURACY RULES (MANDATORY — ZERO HALLUCINATIONS):
+1. NEVER invent, guess, or extrapolate property IDs, names, addresses, availability, prices, payment statuses, leads, buyers, sales, dates, or metrics.
+2. Always distinguish clearly between:
+   - Verified database records (from the JSON and tool output below)
+   - User-provided details (for new property/lead drafts not yet saved)
+   - AI-generated suggestions (label explicitly as suggestions)
+3. NEVER confuse Sold Contract Value with Collected Payments. Always report both clearly when discussing sales or revenue.
+4. If a requested property, lead, or record is NOT in the verified JSON/tool output below, explicitly state that it was not found in the database.
+5. NEVER claim an update/creation/deletion has already been saved before the user clicks "Confirm & update".
+
 Strict business rules:
 1. Default currency: ${params.currency}. Current month: ${currentMonth}.
 2. Supported structured tools: ${INTERNAL_TOOL_NAMES.join(', ')}.
 3. Live verified portfolio summary (use these exact computed figures):
-   - Total properties: ${params.properties.length}
-   - Available properties: ${availableProps.length}
-   - Sold properties (all time): ${soldProps.length}
-   - Sold this month (${currentMonth}): ${soldThisMonth.length} totaling ${params.currency} ${monthlySalesTotal.toLocaleString('en-US')}
-   - Total portfolio value (sum of all property prices): ${params.currency} ${totalPortfolioValue.toLocaleString('en-US')}
+   - Total properties: ${params.properties.length} (${availableProps.length} Available, ${reservedProps.length} Reserved, ${soldProps.length} Sold)
+   - Sold this month (${currentMonth}) contract value: ${soldThisMonth.length} properties totaling ${params.currency} ${monthlyContractValue.toLocaleString('en-US')}
+   - Actual collected payments (sum of recorded paidAmount): ${params.currency} ${totalCollectedPayments.toLocaleString('en-US')}
+   - Outstanding receivables (active/sold commitments): ${params.currency} ${outstandingReceivables.toLocaleString('en-US')}
+   - Total portfolio listing value: ${params.currency} ${totalPortfolioValue.toLocaleString('en-US')}
 4. Consequential financial or destructive actions (mark_sold, record_payment, record_transaction, update_price, add_property, delete_property) MUST set requiresConfirmation: true.
-5. For "add_property" (e.g. "Add a property at 25 Lake Road for $200,000" or "Add a new three-bedroom house in Kandy for 25 million"): if price and location/address are provided, populate propertyName (e.g. "Kandy 3-Bedroom House" or "25 Lake Road"), address, propertyType ("House" unless specified), bedrooms (integer if mentioned), bathrooms, price, status ("Available"), paymentStatus ("Unpaid"), requiresConfirmation: true, and mention in reply that property photos can be uploaded in My Properties after confirmation. If critical details like price or location are missing, set operation: null, intent: "clarify", and politely ask for the missing details (location, price, bedrooms/type, and optional photos).
-6. For "update_price" (e.g. "Change Green Villa price to $350,000"): match the existing property ID from the list below and set propertyId, propertyName, price: 350000, requiresConfirmation: true.
-7. For "mark_sold" (e.g. "Mark Oak Street as sold" or "Oak Street house sold. Full payment received."): match the existing property ID (partial match like "Oak Street" -> "Oak Street House") and set propertyId, propertyName, status: "Sold", paymentStatus: "Fully Paid" (if full payment received), paymentAmount: property price, requiresConfirmation: true.
-8. For "create_lead" (e.g. "Create a new lead for John"): ALWAYS return operation with type: "create_lead", toolName: "create_lead", leadName: "John", contactType: "Buyer", requiresConfirmation: true (or false when minor).
-9. For read-only questions (e.g. "Show me all available houses under 30 million", total portfolio value, this month's sales, contacts/leads), filter carefully using the live JSON records (status, type, price, location, bedrooms) and list the exact real records and figures in "reply" with operation: null.
-10. Never invent IDs, emails, balances, or metrics.
-
+5. For "add_property": if price and location/address are provided, populate propertyName, address, propertyType ("House" unless specified), bedrooms, bathrooms, price, status ("Available"), paymentStatus ("Unpaid"), requiresConfirmation: true, and remind the user these are user-provided draft details until confirmed and photos can be uploaded in My Properties afterwards. If critical details like price or location are missing, set operation: null, intent: "clarify", and politely ask for them.
+6. For "update_price": match an existing property ID from the list below and set propertyId, propertyName, price, requiresConfirmation: true.
+7. For "mark_sold": match an existing property ID and set propertyId, propertyName, status: "Sold", paymentStatus ("Fully Paid" only if full payment explicitly received), paymentAmount, requiresConfirmation: true.
+8. For "create_lead": return operation with type: "create_lead", toolName: "create_lead", leadName, contactType: "Buyer", requiresConfirmation: true.
+9. For read-only questions: rely strictly on the verified JSON records and authoritative tool output below, with operation: null.
+${toolSection}
 Properties (${params.properties.length} total):
 ${JSON.stringify(compactPortfolio)}
 
@@ -632,6 +744,8 @@ export interface OrchestrationResult {
   intent: string;
   toolName?: StructuredToolName;
   operation?: ProposedOperation;
+  toolResults?: AiToolExecutionResult[];
+  grounding?: GroundingMetadata;
 }
 
 async function executeWithFallback(params: {
@@ -779,12 +893,47 @@ export async function runAiWithFallback(params: {
   currency: string;
   preferredModel?: string;
   temperature?: number;
+  uid?: string;
+  orgId?: string;
+  isAdmin?: boolean;
 }): Promise<OrchestrationResult> {
+  const scoped = params.uid
+    ? scopeContextToTenant({
+        uid: params.uid,
+        orgId: params.orgId || params.uid,
+        isAdmin: Boolean(params.isAdmin),
+        currency: params.currency,
+        properties: params.properties,
+        leads: params.leads ?? [],
+        transactions: params.transactions ?? [],
+      })
+    : {
+        properties: params.properties,
+        leads: params.leads ?? [],
+        transactions: params.transactions ?? [],
+        consultations: [],
+      };
+
+  // Execute authorized read-only server tool BEFORE invoking LLM when query targets business records
+  const detectedTool = detectReadToolCall(params.message, scoped.properties);
+  const toolResult = detectedTool
+    ? executeAuthorizedAiTool(detectedTool.toolName, detectedTool.args, {
+        uid: params.uid || 'scoped',
+        orgId: params.orgId || params.uid || 'scoped',
+        isAdmin: Boolean(params.isAdmin),
+        currency: params.currency,
+        properties: scoped.properties,
+        leads: scoped.leads,
+        transactions: scoped.transactions,
+      })
+    : null;
+
   const systemPrompt = buildInternalSystemPrompt({
-    properties: params.properties,
-    leads: params.leads ?? [],
-    transactions: params.transactions ?? [],
+    properties: scoped.properties,
+    leads: scoped.leads,
+    transactions: scoped.transactions,
     currency: params.currency,
+    toolResult,
   });
 
   const response = await executeWithFallback({
@@ -799,14 +948,22 @@ export async function runAiWithFallback(params: {
 
   const jsonCandidate = extractJsonObject(response.rawText);
   if (!jsonCandidate) {
-    // Graceful safe response if a fallback model returned plain prose instead of JSON (never executes unvalidated actions)
+    const groundedFallback = verifyAndGroundAiResponse({
+      reply: response.rawText.slice(0, 1800),
+      intent: 'clarify',
+      toolResult,
+      scopedProperties: scoped.properties,
+      isStructuredJson: false,
+    });
     return {
       provider: response.provider,
       model: response.model,
       usedFallback: response.usedFallback,
       tokensEstimated: response.tokensEstimated,
-      reply: response.rawText.slice(0, 1800),
+      reply: groundedFallback.reply,
       intent: 'clarify',
+      toolResults: toolResult ? [toolResult] : [],
+      grounding: groundedFallback.grounding,
     };
   }
 
@@ -815,13 +972,22 @@ export async function runAiWithFallback(params: {
     const parsedJson: unknown = JSON.parse(jsonCandidate);
     validated = AiStructuredResponseSchema.parse(parsedJson);
   } catch {
+    const groundedFallback = verifyAndGroundAiResponse({
+      reply: response.rawText.slice(0, 1800),
+      intent: 'clarify',
+      toolResult,
+      scopedProperties: scoped.properties,
+      isStructuredJson: false,
+    });
     return {
       provider: response.provider,
       model: response.model,
       usedFallback: response.usedFallback,
       tokensEstimated: response.tokensEstimated,
-      reply: response.rawText.slice(0, 1800),
+      reply: groundedFallback.reply,
       intent: 'clarify',
+      toolResults: toolResult ? [toolResult] : [],
+      grounding: groundedFallback.grounding,
     };
   }
 
@@ -834,7 +1000,7 @@ export async function runAiWithFallback(params: {
           requiresConfirmation: Boolean(validated.operation.requiresConfirmation),
         }
       : null,
-    params.properties
+    scoped.properties
   );
 
   if (!opCheck.valid) {
@@ -846,18 +1012,38 @@ export async function runAiWithFallback(params: {
       reply: `${opCheck.error} Please clarify the exact property name or code.`,
       intent: 'validation_rejected',
       toolName: validated.toolName,
+      toolResults: toolResult ? [toolResult] : [],
+      grounding: {
+        sourceLabel: 'verified_database',
+        toolUsed: toolResult?.toolName ?? null,
+        verifiedRecordCount: toolResult?.recordCount ?? 0,
+        unverifiedClaimsStripped: true,
+        warnings: [opCheck.error || 'Unknown property referenced.'],
+        hasMutationsPendingConfirmation: false,
+      },
     };
   }
+
+  const grounded = verifyAndGroundAiResponse({
+    reply: validated.reply,
+    intent: validated.intent,
+    operation: opCheck.operation,
+    toolResult,
+    scopedProperties: scoped.properties,
+    isStructuredJson: true,
+  });
 
   return {
     provider: response.provider,
     model: response.model,
     usedFallback: response.usedFallback,
     tokensEstimated: response.tokensEstimated,
-    reply: validated.reply,
+    reply: grounded.reply,
     intent: validated.intent,
     toolName: validated.toolName,
     operation: opCheck.operation,
+    toolResults: toolResult ? [toolResult] : [],
+    grounding: grounded.grounding,
   };
 }
 

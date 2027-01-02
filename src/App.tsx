@@ -133,6 +133,7 @@ function EstsetupWorkspace({
   const [pendingChatPrompt, setPendingChatPrompt] = useState<string | null>(null);
   const [careGuideOpen, setCareGuideOpen] = useState(false);
   const [careGuidePrompt, setCareGuidePrompt] = useState<string | null>(null);
+  const [chatComposerFocused, setChatComposerFocused] = useState(false);
 
   const ws = useWorkspace();
   const activeSiteSlug = ws.organization.propertyWebsite?.slug || 'mercer-real-estate';
@@ -229,6 +230,7 @@ function EstsetupWorkspace({
       onPrimaryAction={handlePrimaryAction}
       primaryActionLabel={primaryActionLabel}
       onSignIn={ws.signIn}
+      hideMobileDock={route === 'chat' && chatComposerFocused}
     >
       <ErrorBoundary onReportError={ws.reportAppError}>
       {ws.error && (
@@ -476,6 +478,7 @@ function EstsetupWorkspace({
           onCancelOperation={ws.cancelPendingOperation}
           pendingPrompt={pendingChatPrompt}
           onClearPendingPrompt={() => setPendingChatPrompt(null)}
+          onComposerFocusChange={setChatComposerFocused}
         />
       )}
 
@@ -517,7 +520,7 @@ function EstsetupWorkspace({
         <div
           role="status"
           aria-live="polite"
-          className={`fixed bottom-20 md:bottom-6 right-4 lg:right-8 z-50 px-4 py-2.5 rounded-lg text-xs font-medium shadow-lg animate-panel-in ${
+          className={`fixed bottom-[calc(5.25rem+env(safe-area-inset-bottom))] lg:bottom-6 right-4 lg:right-8 z-[80] max-w-[calc(100vw-2rem)] px-4 py-2.5 rounded-xl text-xs font-medium shadow-lg animate-panel-in ${
             ws.toast.tone === 'error' ? 'bg-[#B91C1C] text-white' : 'bg-[#111318] text-white'
           }`}
         >

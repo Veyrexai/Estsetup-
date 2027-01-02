@@ -600,7 +600,9 @@ service cloud.firestore {
             'code', 'name', 'address', 'propertyType', 'price', 'paidAmount',
             'status', 'paymentStatus', 'clientName', 'clientEmail', 'clientPhone',
             'sellerName', 'sellerEmail', 'sellerPhone',
-            'description', 'bedrooms', 'bathrooms', 'imageUrl', 'imageCount', 'soldMonth', 'updatedAt'
+            'description', 'bedrooms', 'bathrooms', 'landSize', 'floorArea',
+            'amenities', 'features', 'featured', 'published',
+            'imageUrl', 'imageCount', 'soldMonth', 'updatedAt'
           ]);
 
         allow delete: if isValidId(orgId) && isValidId(propertyId) && isVerifiedOwner(orgId);

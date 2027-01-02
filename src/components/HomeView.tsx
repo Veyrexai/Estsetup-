@@ -131,19 +131,19 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
   // Real financial metrics
   const completedDeals = useMemo(
-    () => transactions.filter((t) => t.status === 'Completed').length,
+    () => transactions.filter((t) => t.status === 'Completed' && t.type === 'Sale').length,
     [transactions]
   );
-  const totalRevenue = useMemo(() => {
-    const collected = transactions
+  const collectedRevenue = useMemo(() => {
+    const ledgerCollected = transactions
       .filter(
         (t) =>
           t.status === 'Completed' &&
           (t.type === 'Sale' || t.type === 'Reservation Deposit' || t.type === 'Installment Payment')
       )
       .reduce((sum, t) => sum + Math.max(0, t.amount), 0);
-    return Math.max(stats.soldVolumeValue, collected);
-  }, [transactions, stats.soldVolumeValue]);
+    return ledgerCollected > 0 ? ledgerCollected : stats.collectedPayments;
+  }, [transactions, stats.collectedPayments]);
 
   const avgSaleValue = useMemo(() => {
     const sold = properties.filter((p) => p.status === 'Sold' && p.price > 0);
@@ -495,20 +495,20 @@ export const HomeView: React.FC<HomeViewProps> = ({
             route: 'portfolio' as AppRoute,
           },
           {
-            label: 'Total Revenue',
-            value: formatCompactCurrency(totalRevenue, currency),
-            detail: `${formatCompactCurrency(stats.monthlyRevenue, currency)} this month`,
+            label: 'Collected Payments',
+            value: formatCompactCurrency(collectedRevenue, currency),
+            detail: `${formatCompactCurrency(stats.outstandingReceivables, currency)} outstanding`,
             route: 'transactions' as AppRoute,
             spark: true,
           },
           {
-            label: 'Average Sale Value',
-            value: avgSaleValue > 0 ? formatCompactCurrency(avgSaleValue, currency) : '—',
-            detail: stats.soldProperties > 0 ? `Across ${stats.soldProperties} sold` : 'No sales yet',
+            label: 'Total Sale Value',
+            value: stats.soldVolumeValue > 0 ? formatCompactCurrency(stats.soldVolumeValue, currency) : '—',
+            detail: avgSaleValue > 0 ? `Avg ${formatCompactCurrency(avgSaleValue, currency)}` : 'No closed sales yet',
             route: 'analytics' as AppRoute,
           },
           {
-            label: 'Completed Deals',
+            label: 'Completed Sales',
             value: String(completedDeals),
             detail: `${leads.filter((l) => l.stage !== 'Lost').length} active leads`,
             route: 'leads' as AppRoute,

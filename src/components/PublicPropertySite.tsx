@@ -498,8 +498,8 @@ export const PublicPropertySite: React.FC<PublicPropertySiteProps> = ({
       />
 
       {/* Floating Bottom-Right Actions */}
-      {!chatOpen && !messagesOpen && (
-        <div className="fixed bottom-4 right-4 sm:bottom-5 sm:right-5 z-40 flex items-center gap-2">
+      {!chatOpen && !messagesOpen && !selectedListing && !contactOpen && (
+        <div className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] right-[max(1rem,env(safe-area-inset-right))] sm:bottom-5 sm:right-5 z-40 flex items-center gap-2">
           {threadRef && (
             <button
               type="button"
@@ -891,7 +891,7 @@ export const PublicPropertySite: React.FC<PublicPropertySiteProps> = ({
       {/* Two-Way Visitor Messages Drawer */}
       {messagesOpen && threadRef && (
         <div
-          className="fixed bottom-4 right-4 z-50 w-[calc(100vw-2rem)] sm:w-[390px] h-[520px] max-h-[85dvh] bg-white border border-[#E4E7EB] rounded-2xl shadow-2xl flex flex-col overflow-hidden animate-panel-in"
+          className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] right-[max(1rem,env(safe-area-inset-right))] z-[60] w-[calc(100vw-2rem)] sm:w-[390px] h-[520px] max-h-[82dvh] bg-white border border-[#E4E7EB] rounded-2xl shadow-2xl flex flex-col overflow-hidden animate-panel-in"
           role="dialog"
           aria-modal="true"
           aria-label="My Messages"
@@ -987,7 +987,7 @@ export const PublicPropertySite: React.FC<PublicPropertySiteProps> = ({
       {/* AI Sales Assistant Drawer */}
       {chatOpen && (
         <div
-          className="fixed bottom-4 right-4 z-50 w-[calc(100vw-2rem)] sm:w-[390px] h-[540px] max-h-[85dvh] bg-white border border-[#E4E7EB] rounded-2xl shadow-2xl flex flex-col overflow-hidden animate-panel-in"
+          className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] right-[max(1rem,env(safe-area-inset-right))] z-[60] w-[calc(100vw-2rem)] sm:w-[390px] h-[540px] max-h-[82dvh] bg-white border border-[#E4E7EB] rounded-2xl shadow-2xl flex flex-col overflow-hidden animate-panel-in"
           role="dialog"
           aria-modal="true"
           aria-label="AI Sales Assistant"

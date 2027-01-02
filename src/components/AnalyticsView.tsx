@@ -95,12 +95,14 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
         />
         <KpiCard
           label="Collected rate"
-          value={
-            stats.soldVolumeValue > 0
-              ? `${Math.min(100, Math.round((stats.collectedPayments / (stats.soldVolumeValue + 1)) * 100))}%`
-              : '0%'
-          }
-          detail={formatCurrency(stats.collectedPayments, currency)}
+          value={(() => {
+            const committedValue = properties
+              .filter((p) => p.status === 'Sold' || p.status === 'Reserved')
+              .reduce((sum, p) => sum + Math.max(0, p.price), 0);
+            if (committedValue <= 0) return '0%';
+            return `${Math.min(100, Math.round((stats.collectedPayments / committedValue) * 100))}%`;
+          })()}
+          detail={`${formatCurrency(stats.collectedPayments, currency)} collected`}
           tone="accent"
         />
         <KpiCard

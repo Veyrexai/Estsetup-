@@ -93,6 +93,48 @@ export function derivePaymentStatus(price: number, paidAmount: number): PaymentS
   return 'Partial';
 }
 
+export function validateStatusTransition(
+  fromStatus: PropertyStatus,
+  toStatus: PropertyStatus
+): { ok: boolean; error?: string } {
+  if (fromStatus === toStatus) return { ok: true };
+  if (fromStatus === 'Sold') {
+    return {
+      ok: false,
+      error: 'This property is already marked as Sold and cannot be re-sold or reverted automatically.',
+    };
+  }
+  return { ok: true };
+}
+
+export function validatePaymentAmount(params: {
+  amount: number;
+  price: number;
+  alreadyPaid: number;
+  allowZero?: boolean;
+}): { ok: boolean; error?: string } {
+  const { amount, price, alreadyPaid, allowZero = false } = params;
+  if (!Number.isFinite(amount) || amount < 0) {
+    return { ok: false, error: 'Payment amount must be a valid non-negative number.' };
+  }
+  if (!allowZero && amount <= 0) {
+    return { ok: false, error: 'Payment amount must be greater than zero.' };
+  }
+  if (!Number.isFinite(price) || price < 0) {
+    return { ok: false, error: 'Property price must be a valid non-negative number.' };
+  }
+  if (!Number.isFinite(alreadyPaid) || alreadyPaid < 0) {
+    return { ok: false, error: 'Recorded paid amount must be a valid non-negative number.' };
+  }
+  if (price > 0 && alreadyPaid + amount > price + 0.01) {
+    return {
+      ok: false,
+      error: `Payment exceeds remaining balance (${Math.max(0, price - alreadyPaid).toFixed(2)}).`,
+    };
+  }
+  return { ok: true };
+}
+
 export function isSafeImageUrl(url: string): boolean {
   if (!url) return true;
   if (url.startsWith('/src/assets/')) return true;
@@ -160,14 +202,14 @@ export function calculatePortfolioStats(
       soldProperties += 1;
       soldVolumeValue += price;
       const saleMonth = prop.soldMonth || currentMonthKey;
-      const revenueBasis = paid > 0 ? paid : price;
+      // Revenue strictly reflects actual collected payments — never fabricate unpaid contract price as revenue
       if (saleMonth === currentMonthKey) {
         soldThisMonthCount += 1;
-        monthlyRevenue += revenueBasis;
+        monthlyRevenue += paid;
       }
       const bucket = monthBuckets.get(saleMonth);
       if (bucket) {
-        bucket.revenue += revenueBasis;
+        bucket.revenue += paid;
         bucket.count += 1;
       }
     } else {
@@ -243,7 +285,8 @@ export function calculatePortfolioTimeline(
       const saleMonth = prop.soldMonth || currentMonthKey;
       const bucket = revenueBuckets.get(saleMonth);
       if (bucket) {
-        bucket.revenue += paid > 0 ? paid : price;
+        // Strictly track actual collected payments on sold properties
+        bucket.revenue += paid;
         bucket.soldCount += 1;
       }
     } else if (paid > 0) {

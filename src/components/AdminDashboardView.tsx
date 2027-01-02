@@ -148,25 +148,55 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
 
   useEffect(() => {
     let active = true;
+    setLoading(true);
+
+    fetch('/api/pricing')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !data?.pricing) return;
+        setPlanName(data.pricing.planName);
+        setSetupFee(data.pricing.setupFee);
+        setMonthlyFee(data.pricing.monthlyFee);
+        setIncludedMessages(data.pricing.includedMessages);
+        setOveragePerMessage(data.pricing.overagePerMessage);
+      })
+      .catch(() => {});
+
+    if (!userEmail) {
+      setOverview(null);
+      setCsData(null);
+      setLoading(false);
+      return () => {
+        active = false;
+      };
+    }
+
     optionalAuthFetch('/api/admin/overview')
-      .then((res) => res.json())
-      .then((data: AdminOverviewResponse) => {
+      .then(async (res) => {
+        if (!res.ok) {
+          return null;
+        }
+        return (await res.json()) as AdminOverviewResponse;
+      })
+      .then((data) => {
         if (!active) return;
+        if (!data || !data.authorized) {
+          setOverview(null);
+          setCsData(null);
+          return;
+        }
         setOverview(data);
         setPlanName(data.pricing.planName);
         setSetupFee(data.pricing.setupFee);
         setMonthlyFee(data.pricing.monthlyFee);
         setIncludedMessages(data.pricing.includedMessages);
         setOveragePerMessage(data.pricing.overagePerMessage);
-        if (data.authorized) {
-          void loadCustomerSuccess();
-        } else {
-          setCsData(null);
-        }
+        void loadCustomerSuccess();
       })
       .catch(() => {
         if (!active) return;
         setOverview(null);
+        setCsData(null);
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -735,32 +765,44 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           ) : (
             <div className="space-y-4">
               <dl className="divide-y divide-[#F1F3F5] text-xs">
-                <div className="py-2 flex justify-between">
+                <div className="py-2 flex justify-between gap-3">
                   <dt className="text-[#4E5663]">
-                    Groq primary ({overview?.providerHealth.groqModel})
+                    Groq primary (
+                    {overview?.providerHealth.groqModel?.trim() || 'Configuration incomplete'})
                   </dt>
                   <dd
                     className={
-                      overview?.providerHealth.groqConfigured
-                        ? 'text-[#0F766E] font-medium'
-                        : 'text-[#B45309] font-medium'
+                      overview?.providerHealth.groqConfigured &&
+                      overview?.providerHealth.groqModel?.trim()
+                        ? 'text-[#0F766E] font-medium shrink-0'
+                        : 'text-[#B45309] font-medium shrink-0'
                     }
                   >
-                    {overview?.providerHealth.groqConfigured ? 'Configured' : 'Key missing'}
+                    {overview?.providerHealth.groqConfigured
+                      ? overview?.providerHealth.groqModel?.trim()
+                        ? 'Configured'
+                        : 'Config incomplete'
+                      : 'Key missing'}
                   </dd>
                 </div>
-                <div className="py-2 flex justify-between">
+                <div className="py-2 flex justify-between gap-3">
                   <dt className="text-[#4E5663]">
-                    OpenRouter fallback ({overview?.providerHealth.openRouterModel})
+                    OpenRouter fallback (
+                    {overview?.providerHealth.openRouterModel?.trim() || 'Configuration incomplete'})
                   </dt>
                   <dd
                     className={
-                      overview?.providerHealth.openRouterConfigured
-                        ? 'text-[#0F766E] font-medium'
-                        : 'text-[#B45309] font-medium'
+                      overview?.providerHealth.openRouterConfigured &&
+                      overview?.providerHealth.openRouterModel?.trim()
+                        ? 'text-[#0F766E] font-medium shrink-0'
+                        : 'text-[#B45309] font-medium shrink-0'
                     }
                   >
-                    {overview?.providerHealth.openRouterConfigured ? 'Configured' : 'Key missing'}
+                    {overview?.providerHealth.openRouterConfigured
+                      ? overview?.providerHealth.openRouterModel?.trim()
+                        ? 'Configured'
+                        : 'Config incomplete'
+                      : 'Key missing'}
                   </dd>
                 </div>
               </dl>

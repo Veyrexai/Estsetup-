@@ -124,7 +124,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     organization.aiSettings ?? {
       defaultProvider: 'groq',
       groqModel: 'openai/gpt-oss-20b',
-      openRouterModel: 'meta-llama/llama-3.3-70b-instruct',
+      openRouterModel: 'openrouter/free',
       defaultTemperature: 0.2,
       monthlyMessageLimit: organization.includedMessages || 2000,
     }
@@ -557,12 +557,15 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             <div className="p-4 bg-[#F8F9FA] border border-[#E4E7EB] rounded-lg text-xs text-[#4E5663] space-y-1">
               <div>
                 <span className="font-semibold text-[#111318]">Server provider status:</span>{' '}
-                {aiStatus?.groqConfigured ? 'Groq key configured' : 'GROQ_API_KEY not set'} ·{' '}
+                {aiStatus?.groqConfigured
+                  ? `Groq configured (${aiStatus.groqModel || 'Configuration incomplete'})`
+                  : 'GROQ_API_KEY not set'}{' '}
+                ·{' '}
                 {aiStatus?.openRouterConfigured
-                  ? 'OpenRouter key configured'
+                  ? `OpenRouter configured (${aiStatus.openRouterModel || 'Configuration incomplete'})`
                   : 'OPENROUTER_API_KEY not set'}
               </div>
-              <div>{aiStatus?.message}</div>
+              <div>{aiStatus?.configError || aiStatus?.message}</div>
             </div>
 
             <div className="flex justify-end pt-2 border-t border-[#F1F3F5]">
